@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileTool 网页版 · BOM 拣选 & 扫码识别</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px 22px 40px;
+    background: #0d1117; color: #c9d1d9;
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 14px;
+  }
+  h1 { font-size: 20px; color: #58a6ff; margin: 0 0 2px 0; }
+  .sub { color: #8b949e; font-size: 12px; margin-bottom: 14px; }
+  .topbar {
+    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+    padding: 10px 14px; margin-bottom: 14px;
+  }
+  .topbar label { color: #8b949e; font-size: 13px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tab {
+    padding: 9px 22px; border-radius: 6px; cursor: pointer;
+    background: #161b22; border: 1px solid #30363d; color: #8b949e;
+    font-size: 14px; user-select: none;
+  }
+  .tab.active { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 600; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card {
+    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+    padding: 14px 16px; margin-bottom: 14px;
+  }
+  .card h3 { margin: 0 0 10px 0; font-size: 14px; color: #8b949e; font-weight: 600; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input[type=text], input[type=number], select {
+    background: #0d1117; color: #c9d1d9; border: 1px solid #30363d;
+    border-radius: 6px; padding: 7px 10px; font-size: 13px;
+    min-width: 200px;
+  }
+  input.wide { min-width: 380px; flex: 1; }
+  button {
+    background: #238636; color: #fff; border: none; border-radius: 6px;
+    padding: 8px 18px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { background: #2ea043; }
+  button:disabled { background: #30363d; color: #8b949e; cursor: not-allowed; }
+  button.primary { background: #1f6feb; }
+  button.primary:hover { background: #388bfd; }
+  button.danger { background: #da3633; }
+  button.danger:hover { background: #f85149; }
+  button.ghost { background: #21262d; border: 1px solid #30363d; }
+  button.ghost:hover { background: #30363d; }
+  .hint { color: #8b949e; font-size: 12px; }
+  .mono { font-family: Consolas, monospace; }
+  #log {
+    width: 100%; height: 240px; resize: vertical;
+    background: #010409; color: #7ee787; border: 1px solid #30363d;
+    border-radius: 6px; font-family: Consolas, monospace; font-size: 12px;
+    padding: 10px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border: 1px solid #21262d; padding: 5px 8px; text-align: left; }
+  th { background: #161b22; color: #8b949e; position: sticky; top: 0; }
+  tr:nth-child(even) { background: #11161d; }
+  .tablewrap { max-height: 360px; overflow-y: auto; border: 1px solid #21262d; border-radius: 6px; }
+  .codebox { color: #58a6ff; font-size: 22px; font-weight: bold; letter-spacing: 1px; font-family: Consolas, monospace; }
+  .imgrow { display: flex; gap: 14px; flex-wrap: wrap; }
+  .imgbox { flex: 1 1 360px; min-width: 300px; }
+  .imgbox img {
+    width: 100%; max-height: 420px; object-fit: contain;
+    background: #010409; border: 1px solid #30363d; border-radius: 6px;
+    display: none;
+  }
+  .imgbox img.show { display: block; }
+  .badge { display: inline-block; background: #21262d; color: #8b949e;
+    border-radius: 10px; padding: 1px 10px; font-size: 12px; margin-left: 8px; }
+  .ok { color: #3fb950; }
+  .err { color: #f85149; }
+  .warn { color: #d29922; }
+  .filelist { max-height: 160px; overflow-y: auto; font-size: 12px; color: #8b949e; }
+  .filelist div { padding: 1px 0; }
+  /* modal */
+  .mask {
+    display: none; position: fixed; inset: 0; background: rgba(1,4,9,.72);
+    z-index: 50; align-items: flex-start; justify-content: center; padding-top: 8vh;
+  }
+  .mask.show { display: flex; }
+  .modal {
+    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+    width: 640px; max-width: 94vw; padding: 18px 20px;
+  }
+  .modal h3 { margin: 0 0 12px 0; color: #58a6ff; }
+  .modal .actions { margin-top: 14px; text-align: right; }
+  .sup-item { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #21262d; }
+  .sup-item input { min-width: 0; flex: 1; }
+  .sup-item .sup-name { flex: 1.2; }
+  .sup-item .sup-path { flex: 2; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #30363d;
+    border-top-color: #58a6ff; border-radius: 50%; animation: sp 0.8s linear infinite;
+    vertical-align: -2px; margin-right: 6px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .hidden { display: none; }
+  .statusline { color: #8b949e; font-size: 13px; min-height: 20px; }
+  #collectSummary.flash { animation: flashBox 1.4s ease; border-radius: 6px; }
+  @keyframes flashBox {
+    0% { background: rgba(88,166,255,.35); box-shadow: 0 0 0 2px rgba(88,166,255,.6); }
+    100% { background: transparent; box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<h1>FileTool 网页版</h1>
+<div class="sub">BOM 文件拣选 + 一键拍照识别物料编码 · 本地运行 · 数据不联网</div>
+
+<!-- 顶栏：供应商 + 资料库 -->
+<div class="topbar">
+  <label for="supSelect">供应商:</label>
+  <select id="supSelect" style="min-width:180px"></select>
+  <button class="ghost" onclick="openSupplierModal()">管理供应商</button>
+  <span style="width:1px;height:24px;background:#30363d"></span>
+  <label for="libFolder">资料库文件夹:</label>
+  <input type="text" id="libFolder" class="wide" placeholder="包含各物料编号图纸/资料的本地文件夹路径">
+  <button class="ghost" onclick="saveLibFolder()">保存</button>
+  <span id="topStatus" class="hint"></span>
+</div>
+
+<!-- Tabs -->
+<div class="tabs">
+  <div class="tab active" id="tabBtn0" onclick="switchTab(0)">📦 BOM 拣选</div>
+  <div class="tab" id="tabBtn1" onclick="switchTab(1)">📷 扫码识别</div>
+</div>
+
+<!-- ================= Tab 0: BOM 拣选 ================= -->
+<div class="panel active" id="panel0">
+  <div class="card">
+    <h3>① 扫描 BOM 文件夹</h3>
+    <div class="row">
+      <input type="text" id="bomFolder" class="wide" placeholder="BOM Excel 所在文件夹路径（自动递归子文件夹）">
+      <select id="yearFilter" style="min-width:90px">
+        <option value="全部">全部年份</option>
+        <option value="2024">2024</option>
+        <option value="2025">2025</option>
+        <option value="2026">2026</option>
+        <option value="2027">2027</option>
+      </select>
+      <button class="primary" id="btnScan" onclick="doBomScan()">扫描并解析</button>
+    </div>
+    <div class="statusline" id="bomStats" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h3>② 物料编码列表 <span class="badge" id="bomCount">0 条</span></h3>
+    <div class="row" style="margin-bottom:10px">
+      <input type="text" id="bomSearch" placeholder="按编码过滤（包含匹配）" oninput="renderBomTable()" style="min-width:260px">
+      <button onclick="doBatchCollect('selected')">✅ 归集所选编码</button>
+      <button onclick="doBatchCollect('all')">📦 归集全部编码</button>
+      <span class="hint">归集 = 查 BOM 写入供应商 Excel + 从资料库复制文件到供应商文件夹</span>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th style="width:34px"><input type="checkbox" id="chkAll" onchange="toggleAll()"></th><th>物料编码</th><th>来源 BOM 文件</th></tr></thead>
+        <tbody id="bomTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>运行日志</h3>
+    <div id="log0"></div>
+  </div>
+</div>
+
+<!-- ================= Tab 1: 扫码识别 ================= -->
+<div class="panel" id="panel1">
+  <div class="card">
+    <h3>① 一键拍照识别并归集</h3>
+    <div class="row">
+      <button class="primary" id="btnCapture" onclick="doCapture()">📷 一键拍照识别并归集</button>
+      <span class="hint">请先关闭 CZURScanner / Demo 页面，图纸放正放在扫描台上</span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <span class="hint">或上传图片识别：</span>
+      <input type="file" id="imgFile" accept=".jpg,.jpeg,.png,.bmp,.webp">
+      <button class="ghost" onclick="doUpload()">识别上传图片并归集</button>
+    </div>
+    <div class="statusline" id="scanStatus" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h3>② 识别结果</h3>
+    <div class="row">
+      <span style="color:#8b949e;font-size:14px">物料编码：</span>
+      <input type="text" id="recognizedCode" class="mono" style="min-width:260px;font-size:18px;color:#58a6ff"
+             placeholder="识别结果，可手动修正">
+      <button onclick="doManualCollect()">🔍 按此编码搜索并归集</button>
+      <button class="ghost" onclick="doLibrarySearch()">仅搜索资料库</button>
+    </div>
+    <div id="candBox" class="hint" style="margin-top:8px;display:none"></div>
+    <div id="collectSummary" style="margin-top:10px;font-size:13px"></div>
+    <div class="filelist" id="matchedList"></div>
+  </div>
+
+  <div class="imgrow">
+    <div class="card imgbox">
+      <h3>原照片</h3>
+      <img id="imgPhoto" alt="原照片">
+    </div>
+    <div class="card imgbox">
+      <h3>检测标注照片</h3>
+      <img id="imgResult" alt="标注照片">
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>运行日志</h3>
+    <div id="log1"></div>
+  </div>
+</div>
+
+<!-- ================= 供应商管理弹窗 ================= -->
+<div class="mask" id="supMask" onclick="if(event.target===this)closeSupplierModal()">
+  <div class="modal">
+    <h3>供应商管理（名称 + 本地路径）</h3>
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="newSupName" placeholder="供应商名称" style="flex:1">
+      <input type="text" id="newSupPath" placeholder="本地文件夹路径（如 C:\...\供应商A）" style="flex:2">
+      <button onclick="addSupplier()">添加</button>
+    </div>
+    <div id="supList"></div>
+    <div class="actions">
+      <button class="ghost" onclick="closeSupplierModal()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let cfg = {};
+let SUPPLIERS = [];
+let CURRENT_SUPPLIER_ID = null;
+let jobTimer = null;
+let jobSince = 0;
+let activeLogId = "log1";
+let bomRows = [];      // 全部解析行
+let bomFiltered = [];
+
+// ---------- 基础 ----------
+async function api(url, opt) {
+  const r = await fetch(url, opt);
+  return r.json();
+}
+function $(id) { return document.getElementById(id); }
+function logEl(tab) { return $(tab === 0 ? "log0" : "log1"); }
+function appendLog(tab, text) {
+  const el = logEl(tab);
+  el.textContent += text + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+function setStatus(id, text, cls) {
+  const el = $(id);
+  el.innerHTML = (cls === "busy" ? '<span class="spin"></span>' : "") +
+    '<span class="' + (cls || "") + '">' + escapeHtml(text) + "</span>";
+}
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function switchTab(i) {
+  $("tabBtn0").classList.toggle("active", i === 0);
+  $("tabBtn1").classList.toggle("active", i === 1);
+  $("panel0").classList.toggle("active", i === 0);
+  $("panel1").classList.toggle("active", i === 1);
+  activeLogId = i === 0 ? "log0" : "log1";
+}
+
+// ---------- 配置 / 供应商 ----------
+async function loadConfig() {
+  cfg = await api("/api/config");
+  $("libFolder").value = cfg.library_folder || "";
+  $("bomFolder").value = cfg.bom_folder || "";
+  $("yearFilter").value = cfg.year_filter || "全部";
+  CURRENT_SUPPLIER_ID = cfg.current_supplier_id || null;
+  if (cfg.path_warning) {
+    const w = document.createElement("div");
+    w.className = "err";
+    w.style.cssText = "padding:8px 12px;background:#3d1d1d;border:1px solid #f85149;border-radius:6px;margin-bottom:10px;";
+    w.textContent = "⚠ " + cfg.path_warning;
+    document.body.prepend(w);
+  }
+}
+async function saveLibFolder() {
+  cfg = await api("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...cfg, library_folder: $("libFolder").value.trim() }),
+  });
+  setStatus("topStatus", "资料库文件夹已保存", "ok");
+  setTimeout(() => setStatus("topStatus", ""), 2000);
+}
+async function loadSuppliers() {
+  const d = await api("/api/suppliers");
+  SUPPLIERS = d.suppliers || [];
+  const sel = $("supSelect");
+  sel.innerHTML = '<option value="">— 未选择供应商 —</option>' +
+    SUPPLIERS.map(s => '<option value="' + s.id + '">' + escapeHtml(s.name) + "（" + escapeHtml(s.path) + "）</option>").join("");
+  if (CURRENT_SUPPLIER_ID && SUPPLIERS.some(s => s.id === CURRENT_SUPPLIER_ID)) {
+    sel.value = CURRENT_SUPPLIER_ID;
+  } else {
+    sel.value = "";
+    CURRENT_SUPPLIER_ID = null;
+  }
+}
+function selectedSupplierId() {
+  const id = $("supSelect").value;
+  if (id) { cfg.current_supplier_id = id; api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) }); }
+  return id;
+}
+function renderSupList() {
+  const box = $("supList");
+  box.innerHTML = SUPPLIERS.map(s => `
+    <div class="sup-item">
+      <input class="sup-name" value="${escapeHtml(s.name)}" data-k="name" data-id="${s.id}">
+      <input class="sup-path" value="${escapeHtml(s.path)}" data-k="path" data-id="${s.id}">
+      <button class="ghost" onclick="saveSupEdit('${s.id}')">保存</button>
+      <button class="danger" onclick="delSupplier('${s.id}')">删除</button>
+    </div>`).join("") || '<div class="hint">暂无供应商，请在上方添加</div>';
+}
+function openSupplierModal() { $("supMask").classList.add("show"); renderSupList(); }
+function closeSupplierModal() { $("supMask").classList.remove("show"); loadSuppliers(); }
+async function addSupplier() {
+  const name = $("newSupName").value.trim();
+  const path = $("newSupPath").value.trim();
+  if (!name || !path) { alert("请填写名称和路径"); return; }
+  const d = await api("/api/suppliers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, path }) });
+  if (!d.ok) { alert(d.msg || "添加失败"); return; }
+  $("newSupName").value = ""; $("newSupPath").value = "";
+  await loadSuppliers(); renderSupList();
+}
+async function saveSupEdit(id) {
+  const name = document.querySelector(`input[data-id="${id}"][data-k="name"]`).value.trim();
+  const path = document.querySelector(`input[data-id="${id}"][data-k="path"]`).value.trim();
+  await api("/api/suppliers/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, path }) });
+  await loadSuppliers(); renderSupList();
+}
+async function delSupplier(id) {
+  if (!confirm("确认删除该供应商？")) return;
+  await api("/api/suppliers/" + id, { method: "DELETE" });
+  await loadSuppliers(); renderSupList();
+}
+
+// ---------- 任务轮询 ----------
+function startJob(type, payload, tab, onDone) {
+  clearInterval(jobTimer);
+  return api("/api/job/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).then(d => {
+    if (!d.ok) { alert(d.msg || "任务启动失败"); return; }
+    jobSince = 0;
+    appendLog(tab, "=== 任务启动 (" + type + ") ===");
+    jobTimer = setInterval(() => pollJob(tab, onDone), 600);
+  });
+}
+async function pollJob(tab, onDone) {
+  const d = await api("/api/job?since=" + jobSince);
+  for (const line of d.lines) appendLog(tab, line);
+  jobSince = d.since;
+  if (d.status === "done" || d.status === "error") {
+    clearInterval(jobTimer); jobTimer = null;
+    if (onDone) onDone(d);
+  }
+}
+
+// ---------- Tab 0: BOM ----------
+async function doBomScan() {
+  const folder = $("bomFolder").value.trim();
+  if (!folder) { alert("请填写 BOM 文件夹路径"); return; }
+  const year = $("yearFilter").value;
+  setStatus("bomStats", "扫描中...", "busy");
+  $("btnScan").disabled = true;
+  appendLog(0, "扫描文件夹: " + folder + "（年份: " + year + "）");
+  await startJob("bom_scan", { type: "bom_scan", folder, year_filter: year }, 0, async d => {
+    $("btnScan").disabled = false;
+    if (d.result && d.result.ok) {
+      setStatus("bomStats", "解析完成：" + d.result.row_count + " 条物料编码（" + d.result.file_count + " 个 Excel）", "ok");
+      await refreshBomRows();
+    } else {
+      setStatus("bomStats", "扫描失败：" + (d.result && d.result.error || ""), "err");
+    }
+  });
+}
+async function refreshBomRows() {
+  const d = await api("/api/bom/rows?limit=20000");
+  bomRows = d.rows || [];
+  $("bomCount").textContent = d.total + " 条";
+  renderBomTable();
+}
+function renderBomTable() {
+  const q = $("bomSearch").value.trim().toUpperCase();
+  bomFiltered = q ? bomRows.filter(r => r.code.toUpperCase().includes(q)) : bomRows;
+  const tb = $("bomTable");
+  tb.innerHTML = bomFiltered.slice(0, 2000).map(r =>
+    `<tr><td><input type="checkbox" class="rowchk" value="${escapeHtml(r.code)}"></td>` +
+    `<td class="mono" style="color:#58a6ff">${escapeHtml(r.code)}</td>` +
+    `<td class="hint">${escapeHtml(r.source)}</td></tr>`).join("") ||
+    '<tr><td colspan="3" class="hint">暂无数据，请先扫描 BOM 文件夹</td></tr>';
+}
+function toggleAll() {
+  const all = $("chkAll").checked;
+  document.querySelectorAll(".rowchk").forEach(c => c.checked = all);
+}
+function selectedCodes() {
+  return Array.from(document.querySelectorAll(".rowchk:checked")).map(c => c.value);
+}
+async function doBatchCollect(mode) {
+  const supplierId = selectedSupplierId();
+  if (!supplierId) { alert("请先在顶栏选择供应商"); return; }
+  let codes;
+  if (mode === "selected") {
+    codes = selectedCodes();
+    if (!codes.length) { alert("请先勾选要归集的编码（或点表头全选）"); return; }
+  } else {
+    if (!bomFiltered.length) { alert("没有可归集的编码，请先扫描 BOM"); return; }
+    codes = bomFiltered.map(r => r.code);
+  }
+  appendLog(0, `批量归集 ${codes.length} 个编码 → 供应商`);
+  try {
+    await startJob("bom_collect", { type: "bom_collect", supplier_id: supplierId, codes, library_folder: $("libFolder").value.trim() }, 0, d => {
+      if (d.result && d.result.ok) {
+        const t = d.result;
+        appendLog(0, `完成：Excel 新增 ${t.excel_added} 行，复制 ${t.copied.length} 个文件，未匹配 ${t.unmatched.length} 个编码`);
+      } else {
+        appendLog(0, "批量归集失败：" + ((d.result && d.result.error) || ""));
+      }
+    });
+  } catch (e) {
+    appendLog(0, "批量归集请求失败：" + e.message);
+  }
+}
+
+// ---------- Tab 1: 扫码识别 ----------
+async function doCapture() {
+  const supplierId = selectedSupplierId();
+  setStatus("scanStatus", "任务进行中，请勿关闭页面...", "busy");
+  $("btnCapture").disabled = true;
+  $("imgPhoto").className = ""; $("imgResult").className = "";
+  $("imgPhoto").src = ""; $("imgResult").src = "";
+  await startJob("capture", { type: "capture", supplier_id: supplierId, library_folder: $("libFolder").value.trim() }, 1, d => {
+    $("btnCapture").disabled = false;
+    renderScanResult(d.result || {});
+  });
+}
+async function doUpload() {
+  const f = $("imgFile").files[0];
+  if (!f) { alert("请先选择图片文件"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  setStatus("scanStatus", "上传并识别中...", "busy");
+  const d = await api("/api/recognize-upload", { method: "POST", body: fd });
+  if (!d.ok) { setStatus("scanStatus", "上传失败：" + (d.msg || ""), "err"); return; }
+  const supplierId = selectedSupplierId();
+  await startJob("upload", { type: "upload", filename: d.filename, supplier_id: supplierId, library_folder: $("libFolder").value.trim() }, 1, r => {
+    renderScanResult(r.result || {});
+  });
+}
+function useCandidate(el) {
+  $("recognizedCode").value = el.dataset.code;
+  setStatus("scanStatus", "已选用候选编码，可点「按此编码搜索并归集」", "ok");
+}
+function renderScanResult(res) {
+  if (!res.ok) {
+    setStatus("scanStatus", "识别未完成：" + (res.error || "未知错误"), "err");
+    return;
+  }
+  setStatus("scanStatus", "识别完成", "ok");
+  $("recognizedCode").value = res.code || "";
+  const cands = res.candidates || [];
+  const candBox = $("candBox");
+  if (candBox) {
+    if (cands.length > 1) {
+      const used = (res.code || "").trim().toUpperCase();
+      const links = cands.filter(c => c.toUpperCase() !== used).map(c =>
+        `<a href="javascript:void(0)" onclick="useCandidate(this)" data-code="${escapeHtml(c)}" style="color:#58a6ff;text-decoration:underline;margin-right:10px">${escapeHtml(c)}</a>`);
+      candBox.innerHTML = "⚠ 第二段含 1/I、0/O 混淆，候选编码（点击选用）：" + links.join("");
+      candBox.style.display = "";
+    } else {
+      candBox.style.display = "none";
+    }
+  }
+  const t = Date.now();
+  const photoFolder = res.photo_folder || "upload";
+  if (res.photo) { $("imgPhoto").src = "/scans/" + photoFolder + "/" + res.photo + "?t=" + t; $("imgPhoto").className = "show"; }
+  if (res.result_photo) { $("imgResult").src = "/scans/result/" + res.result_photo + "?t=" + t; $("imgResult").className = "show"; }
+  renderCollectSummary(res.collect);
+}
+function renderCollectSummary(c, scroll) {
+  const box = $("collectSummary");
+  const list = $("matchedList");
+  if (!c) { box.innerHTML = '<span class="warn">未归集（未识别到编码或未选择供应商）</span>'; list.innerHTML = ""; return; }
+  if (c.ok === false) {
+    box.innerHTML = '<span class="err">归集失败：' + escapeHtml(c.msg || "未知错误") + "</span>";
+    list.innerHTML = "";
+    return;
+  }
+  let html = "";
+  html += `<div>物料编码：<b class="mono" style="color:#58a6ff">${escapeHtml(c.code)}</b>` +
+    `（BOM ${c.bom_matched ? '<span class="ok">已匹配</span>' : '<span class="warn">未匹配</span>' }）</div>`;
+  if (c.excel_path) {
+    html += `<div>供应商 Excel：<span class="ok">新增 ${c.excel_added} 行</span>` +
+      (c.excel_code_only ? ` <span class="warn">（其中 ${c.excel_code_only} 行仅编码，BOM 未匹配）</span>` : "") +
+      (c.excel_skipped ? ` <span class="warn">跳过重复 ${c.excel_skipped} 行</span>` : "") +
+      `<div class="hint">${escapeHtml(c.excel_path)}</div></div>`;
+  }
+  html += `<div>复制文件：<span class="ok">${c.copied.length} 个</span>` +
+    (c.skipped_files.length ? ` <span class="warn">已存在跳过 ${c.skipped_files.length} 个</span>` : "") +
+    (c.matched_files.length ? `（资料库共找到 ${c.matched_files.length} 个匹配）` : '<span class="err"> 资料库未找到匹配文件</span>') + "</div>";
+  if (c.copy_errors && c.copy_errors.length) {
+    html += `<div class="err">⚠ 复制失败 ${c.copy_errors.length} 个：</div>` +
+      c.copy_errors.slice(0, 6).map(e => `<div class="err" style="font-size:12px">　${escapeHtml(e)}</div>`).join("") +
+      (c.copy_errors.length > 6 ? `<div class="err" style="font-size:12px">　… 等 ${c.copy_errors.length} 个</div>` : "");
+  }
+  box.innerHTML = html;
+  list.innerHTML = c.matched_files.map(n => "<div>" + escapeHtml(n) + "</div>").join("");
+  if (scroll) {
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash");
+  }
+}
+async function doManualCollect() {
+  const code = $("recognizedCode").value.trim();
+  if (!code) { alert("请输入物料编码"); return; }
+  const supplierId = selectedSupplierId();
+  if (!supplierId) { alert("请先在顶栏选择供应商"); return; }
+  setStatus("scanStatus", "正在归集 " + code + " ...", "busy");
+  try {
+    const d = await api("/api/collect", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, supplier_id: supplierId, library_folder: $("libFolder").value.trim() }),
+    });
+    setStatus("scanStatus", "归集完成", "ok");
+    renderCollectSummary(d, true);
+  } catch (e) {
+    setStatus("scanStatus", "归集请求失败：" + e.message, "err");
+    $("matchedList").innerHTML = "";
+  }
+}
+async function doLibrarySearch() {
+  const code = $("recognizedCode").value.trim();
+  if (!code) { alert("请输入物料编码"); return; }
+  try {
+    const d = await api("/api/library/search?code=" + encodeURIComponent(code) + "&library_folder=" + encodeURIComponent($("libFolder").value.trim()));
+    $("matchedList").innerHTML = (d.hits || []).map(h => "<div>" + escapeHtml(h.name) + "（" + h.size + " B）</div>").join("") ||
+      '<div class="hint">未找到匹配文件</div>';
+  } catch (e) {
+    $("matchedList").innerHTML = '<span class="err">搜索失败：' + escapeHtml(e.message) + "</span>";
+  }
+}
+
+// ---------- 初始化 ----------
+(async function init() {
+  await loadConfig();
+  await loadSuppliers();
+  await refreshBomRows();
+})();
+</script>
+</body>
+</html>

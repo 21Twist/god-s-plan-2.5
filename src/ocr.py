@@ -1,0 +1,128 @@
+"""物料编码 OCR：复用 CZUR 插件自带 OCR（CZUR_ID_OCR_TextEx）。
+
+优势：零额外依赖、比 EasyOCR 更准（印刷体字母数字识别稳定）。
+用法：需在 CZURClient 连接 + initialize + open_device 后调用。
+"""
+from __future__ import annotations
+
+import os
+import re
+
+import cv2
+import numpy as np
+
+# 合法字符（fallback 用）：字母数字 + 点/连字符
+_VALID = re.compile(r"[^A-Z0-9.\-/_]")
+
+# ---- 编码格式（硬性约束，用户规定）：A.AAAAA.NN.NN.NNNA ----
+# 第1部分: 1位大写字母 | 第2部分: 5位【字母或数字】混合（如 9I4QT）
+# 第3/4部分: 2位数字 | 第5部分: 3位数字 + 1位大写字母
+# 严格校验：输出必须完全匹配，否则视为识别失败
+_STRICT = re.compile(r"^[A-Z]\.[A-Z0-9]{5}\.[0-9]{2}\.[0-9]{2}\.[0-9]{3}[A-Z]$")
+# 数字位修正：混淆字母 → 数字
+_DIGIT_FIX = str.maketrans({
+    "I": "1", "L": "1", "l": "1", "O": "0", "o": "0",
+    "S": "5", "B": "8", "G": "6", "Z": "2", "Q": "0",
+})
+# 字母位修正：混淆数字 → 字母
+_LETTER_FIX = str.maketrans({
+    "0": "O", "1": "I", "5": "S", "8": "B", "6": "G", "2": "Z", "4": "A",
+})
+
+# 第二段歧义字符（OCR 常见混淆，用于生成候选编码）：1↔I、l→I、0↔O
+_SECOND_AMBIG = {"1": "I", "I": "1", "l": "I", "0": "O", "O": "0"}
+
+
+def crop_region(rectified: np.ndarray, xyxy: np.ndarray, scale: int = 2) -> np.ndarray:
+    """按 xyxy 裁剪编码区域并放大（返回灰度放大图）。"""
+    x1, y1, x2, y2 = [int(round(v)) for v in xyxy]
+    h, w = rectified.shape[:2]
+    x1, y1 = max(0, x1 - 6), max(0, y1 - 6)
+    x2, y2 = min(w, x2 + 6), min(h, y2 + 6)
+    crop = rectified[y1:y2, x1:x2]
+    if scale != 1:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    return crop
+
+
+def clean_code(text: str) -> str:
+    """严格按格式 A.AAAAA.NN.NN.NNNA 提取并强制修正 OCR 结果。
+
+    策略：去中文/空白后取字母数字核心串，滑动 14 字符窗口，
+    按位置归类为 5 段（1字母/5字母/2数字/2数字/3数字+1字母），
+    每段做混淆修正，最终必须通过严格正则校验；不通过返回空（宁缺毋滥）。
+    """
+    if not text:
+        return ""
+    core = re.sub(r"[^A-Za-z0-9]", "", text).upper()
+    if len(core) < 14:
+        return ""
+    for start in range(len(core) - 13):
+        win = core[start:start + 14]
+        p1 = win[0].translate(_LETTER_FIX)
+        # 第2段：字母/数字混合（如 9I4QT），原样保留，不做强制字母修正
+        p2 = win[1:6]
+        p3 = win[6:8].translate(_DIGIT_FIX)
+        p4 = win[8:10].translate(_DIGIT_FIX)
+        p5 = win[10:13].translate(_DIGIT_FIX) + win[13].translate(_LETTER_FIX)
+        cand = f"{p1}.{p2}.{p3}.{p4}.{p5}"
+        if _STRICT.match(cand):
+            return cand
+    return ""  # 严格模式：不符合格式不输出
+
+
+def clean_code_candidates(text: str) -> list:
+    """在 clean_code 基础上，对第二段歧义字符（1↔I、0↔O、l→I）生成候选编码。
+
+    返回列表，首项为原样结果（与 clean_code 一致），其余为替换候选；
+    第二段无歧义字符时只返回 [原样]。用于"OCR 把 I 识别成 1"类问题的
+    二次裁决（配合 BOM 已知编码自动纠正）。
+    """
+    import itertools
+    base = clean_code(text)
+    if not base:
+        return []
+    parts = base.split(".")
+    seg = parts[1]
+    options = []
+    has_ambig = False
+    for ch in seg:
+        opts = [ch]
+        alt = _SECOND_AMBIG.get(ch)
+        if alt and alt not in opts:
+            opts.append(alt)
+            has_ambig = True
+        options.append(opts)
+    if not has_ambig:
+        return [base]
+    out = [base]
+    for combo in itertools.product(*options):
+        cand = f"{parts[0]}.{''.join(combo)}.{parts[2]}.{parts[3]}.{parts[4]}"
+        if cand != base and _STRICT.match(cand):
+            out.append(cand)
+    return out
+
+
+def ocr_material_code(rectified: np.ndarray, xyxy: np.ndarray,
+                      client) -> dict:
+    """用 CZUR 插件 OCR 识别编码区域（多次调用 + 多数投票，抗单次随机误差）。
+
+    Args:
+        rectified: 转正图
+        xyxy: 编码框（转正图坐标）
+        client: 已连接并初始化的 CZURClient
+    Returns:
+        {text: 清洗后的编码, raw: 插件原始文本, error}
+    """
+    # 单次调用：scale=2 + 中英语言为验证过的最佳组合
+    # （插件 OCR 同参数确定性输出，多次调用无投票价值）
+    crop = crop_region(rectified, xyxy, scale=2)
+    tmp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                       "output", "_czur_ocr_tmp.png")
+    tmp = os.path.abspath(tmp)
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    cv2.imwrite(tmp, crop)
+    res = client.ocr_text_ex(tmp, language="ChinesePRC,English")
+    raw = res.get("result") or ""
+    return {"text": clean_code(raw), "raw": raw.strip(), "error": res.get("error"),
+            "candidates": clean_code_candidates(raw)}
