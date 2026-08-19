@@ -20,6 +20,8 @@ DEFAULT_CONFIG = {
     "bom_folder": "",
     "year_filter": "全部",
     "current_supplier_id": None,
+    # 识别引擎: "paddle"=本地 PaddleOCR（默认）; "plugin"=CZUR 插件 OCR
+    "ocr_engine": "paddle",
 }
 
 

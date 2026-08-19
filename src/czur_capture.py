@@ -57,8 +57,12 @@ def next_filename(input_dir: str) -> str:
 
 
 def capture_and_detect(input_dir: str, result_dir: str,
-                       log: LogFn = None, do_ocr: bool = True) -> dict:
-    """拍照一张 → 检测 → OCR。log(line) 可选回调。"""
+                       log: LogFn = None, do_ocr: bool = True,
+                       ocr_backend: str = "plugin") -> dict:
+    """拍照一张 → 检测 → OCR。log(line) 可选回调。
+
+    ocr_backend: "plugin"=CZUR 插件 OCR（默认）；"paddle"=本地 PaddleOCR。
+    """
     def out(msg: str) -> None:
         if log:
             log(msg)
@@ -143,17 +147,25 @@ def capture_and_detect(input_dir: str, result_dir: str,
                 f"{[round(float(v), 1) for v in d['orig_xyxy'].tolist()]}")
         out(f"标注图已保存: {os.path.basename(result_path)}")
 
-        # ---------- 编码 OCR（连接内） ----------
+        # ---------- 编码 OCR ----------
         if do_ocr:
             try:
-                from src.ocr import ocr_material_code
+                from src.ocr import ocr_material_code, paddle_material_code
                 if dets:
                     xyxy = np.asarray(dets[0]["xyxy"], np.float64)
                 else:
                     xyxy = np.array([MAT_REL[0] * ww, MAT_REL[1] * hh,
                                      MAT_REL[2] * ww, MAT_REL[3] * hh])
-                ocr_res = ocr_material_code(r.rectified, xyxy, c)
-                out(f"编码识别: {ocr_res['text']!r}（插件OCR）")
+                if ocr_backend == "paddle":
+                    # 本地 PaddleOCR：不依赖插件连接，纯本地推理
+                    ocr_res = paddle_material_code(r.rectified, xyxy)
+                    if ocr_res.get("text"):
+                        out(f"编码识别 (PaddleOCR): {ocr_res['text']!r}")
+                    else:
+                        out(f"编码识别 (PaddleOCR): 未识别到有效编码 (raw={ocr_res['raw']!r})")
+                else:
+                    ocr_res = ocr_material_code(r.rectified, xyxy, c)
+                    out(f"编码识别: {ocr_res['text']!r}（插件OCR）")
             except Exception as e:
                 out(f"编码识别失败: {e}")
     finally:

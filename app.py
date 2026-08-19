@@ -189,8 +189,10 @@ def _run_capture(supplier_id, library_folder) -> None:
                      "result_photo": None, "collect": None})
         return
     import services.scanner_service as sc
+    engine = (config_store.load_config().get("ocr_engine") or "paddle")
     try:
-        res = sc.capture_scan(SCAN_INPUT, SCAN_RESULT, log=_job_append)
+        res = sc.capture_scan(SCAN_INPUT, SCAN_RESULT, log=_job_append,
+                              ocr_backend=engine)
     except Exception as e:
         _job_append(f"拍照异常: {e}")
         res = {"success": False, "error": str(e), "photo_path": None,
@@ -199,15 +201,21 @@ def _run_capture(supplier_id, library_folder) -> None:
 
 
 def _run_upload(image_path: str, supplier_id, library_folder) -> None:
-    ok, msg = _ensure_czur_plugin(_job_append)
-    if not ok:
-        _job_append(msg)
-        _job_finish({"ok": False, "error": msg, "code": "", "photo": None,
-                     "result_photo": None, "collect": None})
-        return
+    engine = (config_store.load_config().get("ocr_engine") or "paddle")
+    # 仅插件 OCR 需要 CZUR 插件在线；PaddleOCR 为本地识别，可离线工作
+    if engine == "paddle":
+        _job_append("识别引擎: PaddleOCR（本地，无需 CZUR 插件）")
+    else:
+        ok, msg = _ensure_czur_plugin(_job_append)
+        if not ok:
+            _job_append(msg)
+            _job_finish({"ok": False, "error": msg, "code": "", "photo": None,
+                         "result_photo": None, "collect": None})
+            return
     import services.scanner_service as sc
     try:
-        res = sc.recognize_image_file(image_path, SCAN_RESULT, log=_job_append)
+        res = sc.recognize_image_file(image_path, SCAN_RESULT, log=_job_append,
+                                      ocr_backend=engine)
     except Exception as e:
         _job_append(f"识别异常: {e}")
         res = {"success": False, "error": str(e), "photo_path": image_path,

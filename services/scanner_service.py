@@ -53,19 +53,40 @@ def _get_detector():
     return _detector
 
 
-def capture_scan(input_dir: str, result_dir: str, log: LogFn = None) -> dict:
+def capture_scan(input_dir: str, result_dir: str, log: LogFn = None,
+                 ocr_backend: str = "plugin") -> dict:
     """CZUR 一键拍照 + 检测 + OCR。
 
     每次调用都新建连接（回滚）：连接 → 初始化 → 打开摄像头 → 拍照 → 检测 → OCR → 关闭。
+    ocr_backend: "plugin"=CZUR 插件 OCR；"paddle"=本地 PaddleOCR（拍照仍走插件，识别不依赖插件）。
     """
-    return capture_and_detect(input_dir, result_dir, log=log)
+    return capture_and_detect(input_dir, result_dir, log=log, ocr_backend=ocr_backend)
 
 
-def _ocr_with_plugin(rectified, dets, log: LogFn = None) -> Optional[dict]:
-    """用 CZUR 插件 OCR 识别编码区域（每次新建连接：连接 → 初始化 → 打开设备 → OCR）。"""
+def _ocr_with_plugin(rectified, dets, log: LogFn = None,
+                     ocr_backend: str = "plugin") -> Optional[dict]:
+    """识别编码区域。ocr_backend="paddle" 时走本地 PaddleOCR（无需插件连接）；
+    否则用 CZUR 插件 OCR（每次新建连接：连接 → 初始化 → 打开设备 → OCR）。"""
     def out(msg):
         if log:
             log(msg)
+
+    if ocr_backend == "paddle":
+        try:
+            from src.ocr import paddle_material_code
+            hh, ww = rectified.shape[:2]
+            if dets:
+                xyxy = np.asarray(dets[0]["xyxy"], np.float64)
+            else:
+                xyxy = np.array([MAT_REL[0] * ww, MAT_REL[1] * hh,
+                                 MAT_REL[2] * ww, MAT_REL[3] * hh])
+            ocr_res = paddle_material_code(rectified, xyxy)
+            out(f"编码识别 (PaddleOCR): {ocr_res.get('text')!r}" +
+                ("" if ocr_res.get("text") else f" (raw={ocr_res.get('raw')!r})"))
+            return ocr_res
+        except Exception as e:
+            out(f"PaddleOCR 识别失败: {e}")
+            return None
 
     try:
         with open(LICENSE_FILE, encoding="utf-8") as f:
@@ -143,7 +164,8 @@ def _detect_and_annotate(image_path: str, result_dir: str,
 
 
 def recognize_image_file(image_path: str, result_dir: str,
-                         log: LogFn = None) -> dict:
+                         log: LogFn = None,
+                         ocr_backend: str = "plugin") -> dict:
     """对已有图片执行 检测 + OCR（上传图片识别用）。返回与 capture_scan 同构。"""
     def out(msg):
         if log:
@@ -153,9 +175,11 @@ def recognize_image_file(image_path: str, result_dir: str,
         img, rectified, dets, result_path = _detect_and_annotate(
             image_path, result_dir, log=log)
         out(f"标注图已保存: {os.path.basename(result_path)}")
-        ocr_res = _ocr_with_plugin(rectified, dets, log=log)
-        if ocr_res is not None:
-            out(f"编码识别: {ocr_res.get('text')!r}（插件OCR）")
+        ocr_res = _ocr_with_plugin(rectified, dets, log=log,
+                                   ocr_backend=ocr_backend)
+        if ocr_res is not None and ocr_res.get("text"):
+            engine = "PaddleOCR" if ocr_backend == "paddle" else "插件OCR"
+            out(f"编码识别: {ocr_res.get('text')!r}（{engine}）")
         return {"success": True, "photo_path": image_path,
                 "result_path": result_path,
                 "confs": [round(float(d["conf"]), 4) for d in dets],

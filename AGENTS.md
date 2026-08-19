@@ -23,6 +23,7 @@
 - CZUR 协议（`src/czur_client.py`）：指令 ws `ws://127.0.0.1:25014`，主头 9999、副头 10001、红外 10002；请求 `{id:N}` 响应 `id=N+1`；id=1 Initialize、id=9 OpenDevice、id=13 拍照存文件（color:2 灰度 quality:75）；error=13=无设备、error=50=图像未就绪。
 - **拍照流程：每次新建连接**（用户明确要求回滚，勿再改回连接池/复用）。首次约 6~10s（含握手+模型加载），后续 6s 左右。失败要给出清晰中文错误（检查 USB/电源/被占用）。
 - OCR 第二段歧义（I/1、O/0）：`src/ocr.py::clean_code_candidates` 生成候选，`app.py::_resolve_ocr_code` 用 BOM 已加载编码自动裁决，前端显示候选可点击选用。
+- **OCR 引擎可切换**（`data/config.json` 的 `ocr_engine`，前端顶栏下拉）：`paddle`（默认，本地 PaddleOCR，`src/paddle_ocr.py` 模块级单例 + 首次调用竞态自动重试，模型缓存于 `~/.paddlex`）或 `plugin`（CZUR 插件 OCR）。拍照始终走插件；上传识别在 paddle 模式下不需要插件在线。
 - 批量归集性能关键：一次遍历 BOM + 一次写 Excel（676 编码约 3 秒）。勿退回逐条读写（旧版 10+ 分钟）。
 - `src/czur_capture.py` 的 `last_error`/错误文案有自定义补丁，改动要保留。
 - .xls 需要 xlrd（本机未装、网络不可达）：优雅降级报错即可，勿依赖。

@@ -126,3 +126,24 @@ def ocr_material_code(rectified: np.ndarray, xyxy: np.ndarray,
     raw = res.get("result") or ""
     return {"text": clean_code(raw), "raw": raw.strip(), "error": res.get("error"),
             "candidates": clean_code_candidates(raw)}
+
+
+def paddle_material_code(rectified: np.ndarray, xyxy: np.ndarray) -> dict:
+    """用 PaddleOCR（本地模型）识别编码区域，返回与 ocr_material_code 同构的结果。
+
+    不依赖 CZUR 插件/连接；复用同一套裁剪、格式校验与候选生成逻辑。
+    首次调用偶发竞态（模型初始化）导致空白时自动重试一次。
+    """
+    from src.paddle_ocr import ocr_image_crop
+    crop = crop_region(rectified, xyxy, scale=2)
+    raw = ""
+    for _attempt in (1, 2):
+        try:
+            raw = (ocr_image_crop(crop) or "").strip()
+        except Exception:
+            raw = ""
+        if raw:
+            break
+    return {"text": clean_code(raw), "raw": raw,
+            "error": None if raw else "识别为空",
+            "candidates": clean_code_candidates(raw)}
