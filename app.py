@@ -163,7 +163,8 @@ def _finish_recognition(res: dict, supplier_id, library_folder, photo_folder: st
     if res.get("success") and code:
         _job_append(f"识别编码: {code}，开始归集到供应商...")
         collect = collect_service.collect_code(_bom, code, supplier,
-                                               library_folder, log=_job_append)
+                                               library_folder, log=_job_append,
+                                               candidates=candidates)
     elif not res.get("success"):
         _job_append(f"识别未完成: {res.get('error') or '未知错误'}")
     else:

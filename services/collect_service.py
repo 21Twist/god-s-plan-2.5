@@ -29,8 +29,15 @@ def _log_out(log: LogFn, msg: str) -> None:
 
 
 def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
-                   library_folder: str, log: LogFn = None) -> dict:
-    """核心：一次处理多个编码。返回结构化结果。"""
+                   library_folder: str, log: LogFn = None,
+                   candidate_map: Optional[Dict[str, List[str]]] = None) -> dict:
+    """核心：一次处理多个编码。返回结构化结果。
+
+    candidate_map: {归一化编码: [候选原始串]}——拍照/上传识别传入 OCR 候选。
+    当编码本身在 BOM 和资料库均无匹配、而某个候选有匹配时，自动纠正为该候选
+    （反 I/1、O/0 混淆的兜底，BOM 里没有该编码时靠资料库文件名救回）。
+    候选不会引入额外遍历：资料库索引构建时把候选一并查证。
+    """
     # 1) 归一化去重
     ordered: List[str] = []
     seen = set()
@@ -40,11 +47,26 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
             seen.add(c)
             ordered.append(c)
 
-    # 2) 查 BOM（整批一次）
+    # 2) 候选扩展：把每个编码的候选纳入查询集（BOM/资料库两路查证）
+    cand_pool: Dict[str, List[str]] = {}
+    query_codes = list(ordered)
+    if candidate_map:
+        for c in ordered:
+            keep = []
+            for x in candidate_map.get(c, []) or []:
+                n = normalize_code(x)
+                if n == c or not n:
+                    continue
+                keep.append(x)
+                if n not in query_codes:
+                    query_codes.append(n)
+            cand_pool[c] = keep
+
+    # 3) 查 BOM（整批一次：原始码 + 候选码）
     rows_by_code: Dict[str, List[BomRow]] = {}
     ordered_rows: List[BomRow] = []
     row_seen = set()
-    for c in ordered:
+    for c in query_codes:
         rows = bom.find_by_code(c)
         if rows:
             rows_by_code[c] = rows
@@ -57,7 +79,39 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
         else:
             _log_out(log, f"BOM 中未找到 {c}（仍会搜索资料库文件）")
 
-    # 3) 供应商文件夹
+    # 4) 资料库：一次遍历建立 编码→文件 映射（原始码 + 候选码，零额外遍历）
+    file_map: Dict[str, List[file_library.FileHit]] = {}
+    if library_folder and os.path.isdir(library_folder):
+        _log_out(log, f"扫描资料库: {library_folder}")
+        exclude_folder = (supplier or {}).get("path") or None
+        file_map = file_library.build_code_file_map(
+            library_folder, query_codes, exclude_folder=exclude_folder, log=log)
+    else:
+        _log_out(log, "资料库文件夹未设置或不存在，跳过文件搜索")
+
+    # 5) 候选自动纠正（BOM / 资料库证据都齐了再裁决）
+    #    注意 file_map 的 key 含所有查询码（可能 0 命中），要按"实际命中"判断
+    for i, c in enumerate(ordered):
+        if c in rows_by_code or file_map.get(c):
+            continue  # 原码已有匹配，不纠正
+        for cand in cand_pool.get(c, []):
+            n = normalize_code(cand)
+            if n in rows_by_code or file_map.get(n):
+                _log_out(log, f"编码已按候选自动纠正: {c} → {n}"
+                              f"（BOM/资料库匹配，反 I/1、O/0 混淆兜底）")
+                ordered[i] = n
+                break
+
+    # 6) 匹配日志（按最终编码）
+    for c in ordered:
+        hits = file_map.get(c, [])
+        if hits:
+            _log_out(log, f"  {c}: 匹配 {len(hits)} 个文件 — {', '.join(h.name for h in hits[:6])}"
+                          f"{' …' if len(hits) > 6 else ''}")
+        else:
+            _log_out(log, f"  {c}: 资料库未找到匹配文件")
+
+    # 7) 供应商文件夹
     target = ""
     if supplier and supplier.get("path"):
         target = supplier["path"].strip()
@@ -69,7 +123,7 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
     elif supplier:
         _log_out(log, "供应商未设置路径，跳过复制与 Excel 写入")
 
-    # 4) 供应商 Excel（整批一次打开/保存；BOM 未匹配的编码也写入"仅编码"行）
+    # 8) 供应商 Excel（整批一次打开/保存；BOM 未匹配的编码也写入"仅编码"行）
     excel_path = None
     excel_added = excel_skipped = excel_code_only = 0
     if target and bom.template:
@@ -92,23 +146,7 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
     elif target and not bom.template:
         _log_out(log, "未加载 BOM 模板（请先在 BOM 页扫描），跳过 Excel 写入，仅复制文件")
 
-    # 5) 资料库：一次遍历建立 编码→文件 映射
-    file_map: Dict[str, List[file_library.FileHit]] = {}
-    if library_folder and os.path.isdir(library_folder):
-        _log_out(log, f"扫描资料库: {library_folder}")
-        file_map = file_library.build_code_file_map(
-            library_folder, ordered, exclude_folder=target or None, log=log)
-        for c in ordered:
-            hits = file_map.get(c, [])
-            if hits:
-                _log_out(log, f"  {c}: 匹配 {len(hits)} 个文件 — {', '.join(h.name for h in hits[:6])}"
-                              f"{' …' if len(hits) > 6 else ''}")
-            else:
-                _log_out(log, f"  {c}: 资料库未找到匹配文件")
-    else:
-        _log_out(log, "资料库文件夹未设置或不存在，跳过文件搜索")
-
-    # 6) 复制文件（按映射，一次完成）
+    # 9) 复制文件（按映射，一次完成）
     copied: List[str] = []
     skipped_files: List[str] = []
     copy_errors: List[str] = []
@@ -150,13 +188,20 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
 
 
 def collect_code(bom: BomService, code: str, supplier: Optional[dict],
-                 library_folder: str, log: LogFn = None) -> dict:
-    """归集单个物料编码（扫码/手动输入用）。返回结果汇总 dict（与旧版同构）。"""
+                 library_folder: str, log: LogFn = None,
+                 candidates: Optional[List[str]] = None) -> dict:
+    """归集单个物料编码（扫码/手动输入用）。返回结果汇总 dict（与旧版同构）。
+
+    candidates: OCR 候选列表（含原样）；原码在 BOM/资料库均无匹配时用于自动纠正。
+    """
     c = normalize_code(code)
-    r = _collect_codes(bom, [c] if c else [], supplier, library_folder, log=log)
+    candidate_map = {c: candidates} if candidates and c else None
+    r = _collect_codes(bom, [c] if c else [], supplier, library_folder,
+                       log=log, candidate_map=candidate_map)
+    final_code = r["codes"][0] if r["codes"] else c
     return {
-        "code": c,
-        "bom_matched": bool(r["rows_by_code"].get(c)),
+        "code": final_code,
+        "bom_matched": bool(r["rows_by_code"].get(final_code)),
         "excel_added": r["excel_added"],
         "excel_skipped": r["excel_skipped"],
         "excel_code_only": r["excel_code_only"],
@@ -164,7 +209,7 @@ def collect_code(bom: BomService, code: str, supplier: Optional[dict],
         "copied": r["copied"],
         "skipped_files": r["skipped_files"],
         "copy_errors": r["copy_errors"],
-        "matched_files": r["matched_files"].get(c, []),
+        "matched_files": r["matched_files"].get(final_code, []),
     }
 
 
