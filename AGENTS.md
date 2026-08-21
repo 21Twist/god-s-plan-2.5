@@ -21,16 +21,21 @@
 
 - 物料编码格式：`A.AAAAA.NN.NN.NNNA`，**第 2 段允许字母数字混合**（如 `T.9I4QT.01.05.002B`）。严格正则见 `src/ocr.py::_STRICT`。
 - CZUR 协议（`src/czur_client.py`）：指令 ws `ws://127.0.0.1:25014`，主头 9999、副头 10001、红外 10002；请求 `{id:N}` 响应 `id=N+1`；id=1 Initialize、id=9 OpenDevice、id=13 拍照存文件（color:2 灰度 quality:75）；error=13=无设备、error=50=图像未就绪。
-- **拍照流程：每次新建连接**（用户明确要求回滚，勿再改回连接池/复用）。首次约 6~10s（含握手+模型加载），后续 6s 左右。失败要给出清晰中文错误（检查 USB/电源/被占用）。
+- **拍照流程：每次新建连接**（用户明确要求回滚，勿再改回连接池/复用）。实测（RTX4060 本机）：稳态单拍约 5s（拍照 3s + 检测 0.6s + OCR 0.7s + 连接 0.3s）；**冷启动第一拍约 13s（CUDA 初始化 + Paddle 首次加载）——已由启动预热（`app.py:_warmup_backend`）移出按键时间轴**；插件 OCR 模式单拍约 11s（插件 OCR 本身 6.7s）。失败要给出清晰中文错误（检查 USB/电源/被占用）。
+- **识别先行（v2）**：拍照/上传识别完成 → 主任务（`_job`）立即 done，前端马上显示编码/图片/耗时；归集在独立槽位 `_collect`（`/api/job/collect?token=…` 轮询）后台异步跑，token 绑定时序。**只有编码（或候选纠正后）命中 BOM 才自动归集（用户约定）；BOM 未匹配只提示、不归集**（可手动输入归集）。主任务 done 后按钮立即可用，可连续拍照，归集互不阻塞（collect 线程间有 `collect_service._collect_lock` 串行写 Excel/复制）。
+- 启动预热：`app.py` 以 daemon 线程预热 `scanner_service._get_detector()`（YOLO+CUDA）与 `paddle_ocr._get_engine()`（PP-OCRv6），失败仅打印警告不影响使用。
+- 超时收紧（防静默卡死）：`CZURClient(timeout=15)`，`_send` 可传单步 timeout；拍照 error=50 重试上限 5 次共 ≤7s（每次失败 log 进度）；文件落盘等待 0.25s×24 ≤6s。断言超时总等待上限约 13s，超时即报错提示检查设备，不再长时无响应。
 - OCR 第二段歧义（I/1、O/0）：`src/ocr.py::clean_code_candidates` 生成候选，`app.py::_resolve_ocr_code` 用 BOM 已加载编码自动裁决，前端显示候选可点击选用。
-- **OCR 引擎可切换**（`data/config.json` 的 `ocr_engine`，前端顶栏下拉）：`paddle`（默认，本地 PaddleOCR，`src/paddle_ocr.py` 模块级单例 + 首次调用竞态自动重试，模型缓存于 `~/.paddlex`）或 `plugin`（CZUR 插件 OCR）。拍照始终走插件；上传识别在 paddle 模式下不需要插件在线。
+- **OCR 引擎单例与"防重复加载"**（v2 关键提速）：`paddle_ocr.py` 用 `_LOCK` + `_READY_EVENT`（`threading.Event`）实现单例引擎；`wait_engine_ready(timeout)` 在引擎被预热线程加载时**阻塞等待就绪**（而非返回空让调用方重复触发完整加载）。`ocr.paddle_material_code` **只推理一次**（旧版 `for _attempt in (1,2)` 会在引擎未就绪时把每次完整加载 ×2 → 单拍 13s+ 的元凶之一）。测试用 `reset_engine()` 清单例。
+- **~/.paddlex 损坏导致的 13s+ 根因与修复**（2026-08 实机诊断）：`C:\Users\L8053\.paddlex\official_models\PP-OCRv6_medium_rec`（识别模型目录）**权限损坏、文件不可读、无法联网重下、无管理员权限无法 takeown/icacls 修复**；而 `PP-OCRv6_medium_det`（检测）正常。结果：Paddle 引擎每次加载都 PermissionError → 每次拍照都重新完整加载（6.7s）→ 单拍 13s+。**修复**：`paddle_ocr.py::_LOCAL_CACHE` 指向 `交付目录/weights/paddlex_cache`，`_get_engine()` 用 `text_recognition_model_dir` 指向本地新下载的 rec 模型（绕开坏目录），并设 `PADDLE_PDX_CACHE_HOME`；同时在启动 bat 里 `set PADDLE_PDX_CACHE_HOME=%~dp0weights\paddlex_cache`。注意：**模型无法在沙箱隔离的 `FileTool - 副本` 路径下解压**（会写出 0 字节 / 假成功），必须用**系统原生 `tar -xf` 在交付目录（真实路径）解压**（python tarfile 在沙箱下写出被拦）。**若 Paddle 仍加载失败，`_get_engine` 自动回退 EasyOCR**（本机已装 `easyocr 1.7.2`，模型在 `~/.EasyOCR/model/`：craft_mlt_25k.pth + english_g2.pth，离线可用，实测热路径 0.06s，但准确度差——只作兜底不作主引擎）。
+- **CPU 线程争用是 13~33s 跳变的真凶（已解决，勿删）**：本机是 **CPU 版 Paddle**（`paddle.device.is_compiled_with_cuda()`=False；PyPI 的 `paddlepaddle-gpu` 无 Python 3.13 wheel，装不了 GPU 版）。CPU 下 Paddle 识别本身仅 **3.0~3.5s**（干净图/独立进程），但**同一进程里 torch(YOLO) 与 paddle 都默认开满 20 个逻辑核并发跑时，严重争用 CPU，识别飙到 13~33s**。**解决**：`app.py` 顶部（导入任何 torch/paddle 前）设 `OMP/MKL/OPENBLAS/PADDLE_NUM_THREADS=8`（可被 `FILETOOL_CPU_THREADS` 覆盖），实测让同进程稳态识别稳定回 **~4s**。**切勿把识别和检测/归集并行挤 CPU**；单拍预期 ≈ 连接0.4+拍照3.2+检测0.6+识别4.0 ≈ 8.2s。若日后能换 Python 3.10/3.11 装 GPU 版 Paddle 可再提速到 0.1s。
 - 批量归集性能关键：一次遍历 BOM + 一次写 Excel（676 编码约 3 秒）。勿退回逐条读写（旧版 10+ 分钟）。
 - `src/czur_capture.py` 的 `last_error`/错误文案有自定义补丁，改动要保留。
 - .xls 需要 xlrd（本机未装、网络不可达）：优雅降级报错即可，勿依赖。
 
 ## 代码链路速查
 
-- 一键拍照：前端 `/api/job/start` `type=capture` → `app._run_capture` → `services/scanner_service.capture_scan`（委托 `src.czur_capture.capture_and_detect`）→ `_finish_recognition`（BOM 纠错 → `collect_service.collect_code`）。
+- 一键拍照：前端 `/api/job/start` `type=capture` → `app._run_capture` → `services/scanner_service.capture_scan`（委托 `src.czur_capture.capture_and_detect`）→ `_finish_recognition`（阶段1：BOM 纠错→立即 done 返回编码；阶段2：BOM 命中则 `_start_background_collect` 后台归集，前端轮询 `/api/job/collect`）。
 - 上传识别：`/api/recognize-upload` → `/api/job/start` `type=upload` → `_run_upload` → `scanner_service.recognize_image_file`。
 - 批量归集：`collect_service.collect_many` → `_collect_codes`（一次遍历、一次写 Excel、资料库一次遍历建 map）。
 - 供应商 JSON：`data/suppliers.json`；配置：`data/config.json`；BOM 模板在内存 `_bom`。

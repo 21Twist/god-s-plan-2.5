@@ -56,7 +56,7 @@
   button.ghost:hover { background: #30363d; }
   .hint { color: #8b949e; font-size: 12px; }
   .mono { font-family: Consolas, monospace; }
-  #log {
+  #log0, #log1 {
     width: 100%; height: 240px; resize: vertical;
     background: #010409; color: #7ee787; border: 1px solid #30363d;
     border-radius: 6px; font-family: Consolas, monospace; font-size: 12px;
@@ -206,6 +206,9 @@
       <button class="ghost" onclick="doLibrarySearch()">仅搜索资料库</button>
     </div>
     <div id="candBox" class="hint" style="margin-top:8px;display:none"></div>
+    <div class="statusline" id="timesLine" style="margin-top:6px;font-size:12px;color:#8b949e"></div>
+    <div class="statusline" id="matchHint" style="margin-top:4px;font-size:13px"></div>
+    <div class="statusline" id="elapsedBox" style="margin-top:4px;font-size:13px;color:#8b949e"></div>
     <div id="collectSummary" style="margin-top:10px;font-size:13px"></div>
     <div class="filelist" id="matchedList"></div>
   </div>
@@ -289,6 +292,16 @@ async function loadConfig() {
   $("yearFilter").value = cfg.year_filter || "全部";
   $("ocrEngine").value = cfg.ocr_engine || "paddle";
   CURRENT_SUPPLIER_ID = cfg.current_supplier_id || null;
+  const wm = cfg.warmup || {};
+  const topEl = $("topStatus");
+  if (topEl) {
+    if (wm.state === "warming") topEl.textContent = "引擎预热中…";
+    else if (wm.state === "ready") {
+      topEl.textContent = "引擎就绪" + (wm.backend ? "（" + wm.backend + "）" : "");
+      if (wm.backend === "easyocr") topEl.style.color = "#d29922";
+    }
+    else topEl.textContent = "引擎预热失败：" + ((wm.yolo && wm.yolo !== "ok" && wm.yolo) || (wm.paddle && wm.paddle !== "ready" && wm.paddle) || "未知");
+  }
   if (cfg.path_warning) {
     const w = document.createElement("div");
     w.className = "err";
@@ -377,8 +390,9 @@ function startJob(type, payload, tab, onDone) {
   }).then(d => {
     if (!d.ok) { alert(d.msg || "任务启动失败"); return; }
     jobSince = 0;
+    appendLog(tab, "");                          // 不同任务的日志之间空一行分隔
     appendLog(tab, "=== 任务启动 (" + type + ") ===");
-    jobTimer = setInterval(() => pollJob(tab, onDone), 600);
+    jobTimer = setInterval(() => pollJob(tab, onDone), 200);
   });
 }
 async function pollJob(tab, onDone) {
@@ -459,15 +473,88 @@ async function doBatchCollect(mode) {
 }
 
 // ---------- Tab 1: 扫码识别 ----------
+let totalTimer = null;      // 总耗时刷新定时器
+let totalStart = 0;
+let collectTimer = null;    // 后台归集轮询定时器
+let collectSince = 0;
+function startTotalTimer() {
+  totalStart = Date.now();
+  if (totalTimer) clearInterval(totalTimer);
+  totalTimer = setInterval(() => {
+    const el = $("elapsedBox");
+    if (el) el.textContent = "已用时 " + ((Date.now() - totalStart) / 1000).toFixed(1) + "s";
+  }, 100);
+}
+function stopTotalTimer() {
+  if (totalTimer) { clearInterval(totalTimer); totalTimer = null; }
+  const el = $("elapsedBox");
+  if (el) { el.textContent = "总用时 " + ((Date.now() - totalStart) / 1000).toFixed(1) + "s"; }
+}
+function fmtElapsed(sec) { return sec == null ? "" : sec.toFixed(1) + "s"; }
+
+// 轮询后台归集结果（识别先行：编码展示后，归集在后台跑）
+function pollCollect(token) {
+  if (collectTimer) clearInterval(collectTimer);
+  collectSince = 0;
+  let failCount = 0;                 // 连续网络失败计数，超限则停止并提示
+  let pollTick = 0;                  // 轮询次数，超限后改为低频兜底
+  appendLog(1, "");   // 归集日志与识别日志之间空一行
+  collectTimer = setInterval(async () => {
+    try {
+      const d = await api("/api/job/collect?since=" + collectSince + "&token=" + token);
+      failCount = 0; pollTick++;
+      for (const line of d.lines) appendLog(1, line);
+      collectSince = d.since;
+      if (d.status === "done" || d.status === "error" || d.status === "gone") {
+        clearInterval(collectTimer); collectTimer = null;
+        stopTotalTimer();
+        if (d.result && d.result.collect_done) {
+          setStatus("scanStatus", "识别 + 归集完成（合计 " + fmtElapsed((Date.now() - totalStart) / 1000) + "）", "ok");
+          renderCollectSummary(d.result, true);
+          setMatchHint("done");
+        } else if (d.status === "gone") {
+          setStatus("scanStatus", "识别完成（归集记录已过期）", "ok");
+        } else {
+          setStatus("scanStatus", "归集失败：" + ((d.result && d.result.msg) || "未知错误"), "err");
+          setMatchHint("error");
+        }
+        return;
+      }
+      // 若归集确实完成但结果标志缺失（防御），超过 15 秒仍 running 则给出提示
+      if (pollTick > 75 && d.status === "running") {
+        setStatus("scanStatus", "归集进行中，请稍候…（服务无响应时请刷新页面）", "busy");
+      }
+    } catch (e) {
+      failCount++;
+      if (failCount >= 10) {   // 连续 10 次请求失败，停止轮询并提示，避免无限转圈
+        clearInterval(collectTimer); collectTimer = null;
+        stopTotalTimer();
+        setStatus("scanStatus", "归集状态获取失败，请刷新页面查看（" + (e.message || "网络错误") + "）", "err");
+      }
+    }
+  }, 200);
+}
+
+function afterRecognition(res) {
+  renderScanResult(res);
+  if (res && res.collecting && res.collect_token) {
+    setStatus("scanStatus", "编码已识别，正在归集到供应商…", "busy");
+    pollCollect(res.collect_token);
+  } else {
+    stopTotalTimer();
+    if (res && res.ok) setStatus("scanStatus", "识别完成", "ok");
+  }
+}
 async function doCapture() {
   const supplierId = selectedSupplierId();
   setStatus("scanStatus", "任务进行中，请勿关闭页面...", "busy");
+  startTotalTimer();
   $("btnCapture").disabled = true;
   $("imgPhoto").className = ""; $("imgResult").className = "";
   $("imgPhoto").src = ""; $("imgResult").src = "";
   await startJob("capture", { type: "capture", supplier_id: supplierId, library_folder: $("libFolder").value.trim() }, 1, d => {
     $("btnCapture").disabled = false;
-    renderScanResult(d.result || {});
+    afterRecognition(d.result || {});
   });
 }
 async function doUpload() {
@@ -476,11 +563,12 @@ async function doUpload() {
   const fd = new FormData();
   fd.append("file", f);
   setStatus("scanStatus", "上传并识别中...", "busy");
+  startTotalTimer();
   const d = await api("/api/recognize-upload", { method: "POST", body: fd });
-  if (!d.ok) { setStatus("scanStatus", "上传失败：" + (d.msg || ""), "err"); return; }
+  if (!d.ok) { setStatus("scanStatus", "上传失败：" + (d.msg || ""), "err"); stopTotalTimer(); return; }
   const supplierId = selectedSupplierId();
   await startJob("upload", { type: "upload", filename: d.filename, supplier_id: supplierId, library_folder: $("libFolder").value.trim() }, 1, r => {
-    renderScanResult(r.result || {});
+    afterRecognition(r.result || {});
   });
 }
 function useCandidate(el) {
@@ -507,11 +595,40 @@ function renderScanResult(res) {
       candBox.style.display = "none";
     }
   }
+  // 阶段耗时透明化
+  const tms = res.times || {};
+  const tParts = [];
+  if (tms.conn != null) tParts.push("连接 " + fmtElapsed(tms.conn));
+  if (tms.photo != null) tParts.push("拍照 " + fmtElapsed(tms.photo));
+  if (tms.detect != null) tParts.push("检测 " + fmtElapsed(tms.detect));
+  if (tms.ocr != null) tParts.push("识别 " + fmtElapsed(tms.ocr));
+  const tLine = $("timesLine");
+  if (tLine) tLine.innerHTML = tParts.length ? tParts.join(" · ") : "";
+  // BOM 匹配提示（识别先行规则：未匹配不归集）
+  if (res.bom_matched === false) setMatchHint("nomatch");
+  else if (res.collecting) setMatchHint("collecting");
+  else setMatchHint("matched");
   const t = Date.now();
   const photoFolder = res.photo_folder || "upload";
   if (res.photo) { $("imgPhoto").src = "/scans/" + photoFolder + "/" + res.photo + "?t=" + t; $("imgPhoto").className = "show"; }
   if (res.result_photo) { $("imgResult").src = "/scans/result/" + res.result_photo + "?t=" + t; $("imgResult").className = "show"; }
-  renderCollectSummary(res.collect);
+}
+// BOM 匹配 / 归集状态提示：nomatch 未匹配 / matched 已匹配待归集 /
+// collecting 归集中 / done 归集完成 / error 归集失败
+function setMatchHint(state) {
+  const matchLine = $("matchHint");
+  if (!matchLine) return;
+  if (state === "nomatch") {
+    matchLine.innerHTML = '<span class="warn">BOM 未匹配，未自动归集 —— 可手动修正编码后点「按此编码搜索并归集」</span>';
+  } else if (state === "collecting") {
+    matchLine.innerHTML = '<span class="busy"><span class="spin"></span>BOM 已匹配，后台归集中…</span>';
+  } else if (state === "done") {
+    matchLine.innerHTML = '<span class="ok">BOM 已匹配，归集完成 ✔</span>';
+  } else if (state === "error") {
+    matchLine.innerHTML = '<span class="err">归集失败，请查看日志或重试</span>';
+  } else {
+    matchLine.innerHTML = '<span class="ok">BOM 已匹配</span>';
+  }
 }
 function renderCollectSummary(c, scroll) {
   const box = $("collectSummary");

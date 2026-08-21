@@ -132,18 +132,22 @@ def paddle_material_code(rectified: np.ndarray, xyxy: np.ndarray) -> dict:
     """用 PaddleOCR（本地模型）识别编码区域，返回与 ocr_material_code 同构的结果。
 
     不依赖 CZUR 插件/连接；复用同一套裁剪、格式校验与候选生成逻辑。
-    首次调用偶发竞态（模型初始化）导致空白时自动重试一次。
+    引擎已由启动预热或首次调用加载为模块单例。若引擎尚未就绪（预热未完成），
+    会短暂等待引擎加载完成后再识别——避免对 6~7s 的模型加载做重复尝试。
     """
-    from src.paddle_ocr import ocr_image_crop
+    from src.paddle_ocr import ocr_image_crop, wait_engine_ready, _get_engine
     crop = crop_region(rectified, xyxy, scale=2)
     raw = ""
-    for _attempt in (1, 2):
-        try:
-            raw = (ocr_image_crop(crop) or "").strip()
-        except Exception:
-            raw = ""
-        if raw:
-            break
+    # 先确保引擎被触发加载（预热线程可能仍在跑），再等待它就绪——
+    # 若只 wait 而无人触发加载，会空等 12s（本调用自身不点着引擎）。
+    _get_engine()  # 触发（若已由预热加载则秒回）
+    if not wait_engine_ready(timeout=15.0):
+        return {"text": "", "raw": "", "error": "PaddleOCR 引擎未就绪",
+                "candidates": []}
+    try:
+        raw = (ocr_image_crop(crop) or "").strip()
+    except Exception:
+        raw = ""
     return {"text": clean_code(raw), "raw": raw,
             "error": None if raw else "识别为空",
             "candidates": clean_code_candidates(raw)}

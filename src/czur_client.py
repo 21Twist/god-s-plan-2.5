@@ -57,12 +57,12 @@ class CZURClient:
                 pass
             self.ws = None
 
-    def _send(self, payload: dict) -> dict:
+    def _send(self, payload: dict, timeout: float | None = None) -> dict:
         assert self.ws, "未连接"
         self.ws.send(json.dumps(payload))
         # 循环接收直到拿到对应响应（响应 id = 请求 id + 1）
         want = payload["id"] + 1
-        deadline = time.time() + self.timeout
+        deadline = time.time() + (timeout if timeout is not None else self.timeout)
         while time.time() < deadline:
             raw = self.ws.recv()
             try:

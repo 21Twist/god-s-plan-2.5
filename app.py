@@ -12,6 +12,18 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import deque
+
+# ---- CPU 线程配置（必须在导入 torch/paddle 之前设置才生效）----
+# 本机为 CPU 版 PaddleOCR：torch(YOLO) 与 paddle 都默认开满 20 个逻辑核，
+# 并发/连续跑时严重争用 CPU，使识别从 ~3s 飙到 13~33s（实测）。固定为 8 线程
+# 既能充分利用 CPU、又避免超线程争用，实测同进程稳态识别稳定在 ~4s。
+# 可通过环境变量 FILETOOL_CPU_THREADS 覆盖。
+_FT_THREADS = os.environ.get("FILETOOL_CPU_THREADS", "8")
+os.environ.setdefault("OMP_NUM_THREADS", _FT_THREADS)
+os.environ.setdefault("MKL_NUM_THREADS", _FT_THREADS)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", _FT_THREADS)
+os.environ.setdefault("PADDLE_NUM_THREADS", _FT_THREADS)
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_ROOT not in sys.path:
@@ -78,6 +90,90 @@ def _job_finish(result: dict) -> None:
     with _job["lock"]:
         _job["status"] = "done" if result.get("ok", True) else "error"
         _job["result"] = result
+
+
+# ---------------- 后台归集（识别先行：编码先显示，归集异步续跑） ----------------
+# 与主任务槽位分离：识别一完成主任务立即 done，归集在独立槽位后台执行，
+# 用户可立刻进行下一次拍照，不必等资料库扫描/写 Excel 完成。
+_collect = {
+    "seq": 0,                                   # 递增序号（token）
+    "entries": deque(maxlen=8),                 # {token, status, lines, result}
+    "lock": threading.Lock(),
+}
+
+_COLLECT_MAX_WAIT_LOG = 0.5  # 保留：供前端频率参考
+
+
+def _start_background_collect(code: str, candidates, supplier, library_folder: str,
+                              source_label: str) -> int:
+    """启动后台归集线程，返回本次归集的 token（前端用 token 轮询结果）。"""
+    with _collect["lock"]:
+        _collect["seq"] += 1
+        token = _collect["seq"]
+        entry = {"token": token, "status": "running", "lines": [], "result": None}
+        _collect["entries"].appendleft(entry)
+
+    def runner():
+        def log(line: str) -> None:
+            # 每条归集只写自己的日志，避免连续拍照时多任务日志串扰
+            with _collect["lock"]:
+                if entry["status"] == "running":
+                    entry["lines"].append(line)
+
+        t0 = time.perf_counter()
+        try:
+            log(f"=== 后台归集（{source_label}）===")
+            result = collect_service.collect_code(_bom, code, supplier,
+                                                  library_folder, log=log,
+                                                  candidates=candidates)
+            dt = time.perf_counter() - t0
+            n_skip = len(result.get("skipped_files") or [])
+            log(f"归集完成（耗时 {dt:.1f}s）：Excel 新增 {result['excel_added']} 行，"
+                f"复制 {len(result['copied'])} 个文件"
+                + (f"（跳过已存在 {n_skip} 个）" if n_skip else ""))
+            entry["result"] = {**result, "collect_done": True, "collect_took": round(dt, 1)}
+            entry["status"] = "done"
+        except Exception as e:
+            log(f"归集失败: {e}")
+            entry["result"] = {"ok": False, "msg": str(e), "collect_done": False}
+            entry["status"] = "error"
+
+    threading.Thread(target=runner, daemon=True).start()
+    return token
+
+
+# ---------------- 启动预热 ----------------
+# 预热状态（供前端展示："预热中/就绪/失败原因"）
+_warmup = {"state": "warming", "yolo": "", "paddle": ""}
+
+
+def _warmup_backend() -> None:
+    """后台预热 YOLO 检测器 + PaddleOCR 引擎（模块级单例），
+    把 CUDA 初始化 / 模型加载的一次性开销移出用户按键时间轴。"""
+    try:
+        import services.scanner_service as sc
+        sc._get_detector()
+        _warmup["yolo"] = "ok"
+        print("[warmup] YOLO 检测器预热完成")
+    except Exception as e:
+        _warmup["yolo"] = f"失败: {e}"
+        print(f"[warmup] YOLO 预热失败（不影响使用）: {e}")
+    try:
+        from src.paddle_ocr import _get_engine, engine_state, _EXTRA
+        _get_engine()
+        st = engine_state()
+        _warmup["paddle"] = st["status"]
+        _warmup["backend"] = _EXTRA.get("backend", "")  # "paddle"/"easyocr"
+        if _warmup["backend"] == "easyocr":
+            print("[warmup] PaddleOCR 加载失败，已自动回退 EasyOCR（本地）")
+        else:
+            print("[warmup] PaddleOCR 引擎预热完成")
+    except Exception as e:
+        _warmup["paddle"] = f"失败: {e}"
+        print(f"[warmup] PaddleOCR 预热失败（不影响使用）: {e}")
+    yolo_ok = _warmup.get("yolo") == "ok"
+    paddle_ok = _warmup.get("paddle") in ("ready", "", None)
+    _warmup["state"] = "ready" if (yolo_ok and paddle_ok) else "warmup_failed"
 
 
 # ---------------- 任务函数 ----------------
@@ -149,22 +245,51 @@ def _resolve_ocr_code(ocr: dict) -> str:
     return text
 
 
-def _finish_recognition(res: dict, supplier_id, library_folder, photo_folder: str) -> None:
-    """识别完成后：自动归集到所选供应商（查 BOM + 写 Excel + 复制文件）。"""
+def _resolve_code_candidates(res: dict) -> tuple:
+    """从识别结果取出 (code, code_raw, candidates) 三元组。"""
     code = ""
     code_raw = ""
     candidates = []
     if res.get("code"):
-        code = _resolve_ocr_code(res["code"])
-        code_raw = res["code"].get("raw") or ""
-        candidates = res["code"].get("candidates") or []
-    collect = None
+        c_obj = res["code"]
+        code = _resolve_ocr_code(c_obj)
+        code_raw = c_obj.get("raw") or ""
+        candidates = c_obj.get("candidates") or []
+    return code, code_raw, candidates
+
+
+def _bom_matched_candidates(code: str, candidates) -> bool:
+    """编码（或任一候选）是否命中已加载的 BOM——命中才自动归集（用户约定）。"""
+    from services.bom_service import normalize_code
+    known = {normalize_code(r.code) for r in _bom.rows}
+    for c in [code] + list(candidates or []):
+        if c and normalize_code(c) in known:
+            return True
+    return False
+
+
+def _finish_recognition(res: dict, supplier_id, library_folder, photo_folder: str) -> None:
+    """识别完成后的两阶段处理：
+    阶段1：立即返回识别结果（编码/图片/耗时），主任务置为 done，前端立刻展示；
+    阶段2：仅当编码命中 BOM（含候选纠正）时，后台异步归集（写 Excel/复制文件）。
+    """
+    code, code_raw, candidates = _resolve_code_candidates(res)
     supplier = supplier_store.get_supplier(supplier_id) if supplier_id else None
+    collect = None
+    collecting = False
+    collect_token = None
+    bom_matched = False
     if res.get("success") and code:
-        _job_append(f"识别编码: {code}，开始归集到供应商...")
-        collect = collect_service.collect_code(_bom, code, supplier,
-                                               library_folder, log=_job_append,
-                                               candidates=candidates)
+        bom_matched = _bom_matched_candidates(code, candidates)
+        if bom_matched and supplier and supplier.get("path"):
+            _job_append(f"识别编码: {code}（BOM 已匹配），后台归集中…")
+            collect_token = _start_background_collect(
+                code, candidates, supplier, library_folder, "拍照识别")
+            collecting = True
+        elif bom_matched:
+            _job_append(f"识别编码: {code}（BOM 已匹配，但未选择供应商，跳过归集）")
+        else:
+            _job_append(f"识别编码: {code}（BOM 无匹配，未自动归集；可手动输入后归集）")
     elif not res.get("success"):
         _job_append(f"识别未完成: {res.get('error') or '未知错误'}")
     else:
@@ -175,10 +300,14 @@ def _finish_recognition(res: dict, supplier_id, library_folder, photo_folder: st
         "code": code,
         "code_raw": code_raw,
         "candidates": candidates,
+        "bom_matched": bom_matched,
+        "collecting": collecting,
+        "collect_token": collect_token,
+        "times": res.get("times") or {},
         "photo": os.path.basename(res["photo_path"]) if res.get("photo_path") else None,
         "photo_folder": photo_folder,
         "result_photo": os.path.basename(res["result_path"]) if res.get("result_path") else None,
-        "collect": collect,
+        "collect": None,
     })
 
 
@@ -250,6 +379,7 @@ def api_config():
         return jsonify(config_store.save_config(request.json or {}))
     cfg = config_store.load_config()
     cfg["path_warning"] = PATH_WARNING
+    cfg["warmup"] = dict(_warmup)  # 引擎预热状态（前端展示）
     return jsonify(cfg)
 
 
@@ -381,6 +511,26 @@ def api_job():
     })
 
 
+@app.route("/api/job/collect")
+def api_job_collect():
+    """后台归集进度查询：前端用识别结果里的 collect_token 轮询。"""
+    since = int(request.args.get("since", 0))
+    token = int(request.args.get("token", 0) or 0)
+    with _collect["lock"]:
+        entry = next((e for e in _collect["entries"] if e["token"] == token), None)
+        if entry is None:
+            return jsonify({"token": token, "status": "gone", "since": since,
+                            "lines": [], "result": None})
+        lines = entry["lines"][since:]
+        return jsonify({
+            "token": token,
+            "status": entry["status"],
+            "since": since + len(lines),
+            "lines": lines,
+            "result": entry["result"],
+        })
+
+
 # ---------------- 手动归集 / 资料库搜索 ----------------
 @app.route("/api/collect", methods=["POST"])
 def api_collect():
@@ -457,5 +607,7 @@ if __name__ == "__main__":
                 continue
     url = f"http://127.0.0.1:{port}"
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    # 后台预热 YOLO + PaddleOCR：把首次拍照的 CUDA/模型加载移出用户按键时间轴
+    threading.Thread(target=_warmup_backend, daemon=True).start()
     print(f"FileTool 网页版: {url}")
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

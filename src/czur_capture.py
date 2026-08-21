@@ -75,7 +75,7 @@ def capture_and_detect(input_dir: str, result_dir: str,
     times = {}
     ocr_res = None
     dets = []
-    c = CZURClient(timeout=30)
+    c = CZURClient(timeout=15)
     try:
         # ---------- 拍照 ----------
         t0 = time.perf_counter()
@@ -96,25 +96,29 @@ def capture_and_detect(input_dir: str, result_dir: str,
                    f"打开摄像头失败(error={code})：设备被占用或未就绪，请关闭 CZURScanner / Demo 页面")
             return {"success": False, "photo_path": None, "result_path": None,
                     "confs": [], "times": {}, "error": msg, "code": None}
-        out("摄像头已打开")
-        # 拍照：递增间隔重试（error=50 图像未就绪），低频探测避免干扰设备处理
+        times["conn"] = time.perf_counter() - t0
+        out(f"摄像头已打开（连接耗时 {times['conn']:.2f} s）")
+        # 拍照：递增间隔重试（error=50 图像未就绪），低频探测避免干扰设备处理。
+        # 上限收短：总等待 ≤ 7s，且每次失败都提示进度，避免长时间静默卡死
         payload = {"id": 13, "index": 0, "file": photo_path, "dpi": 0,
                    "color": 2, "round": 0, "adjust": 0, "bcr": 0,
                    "bpd": 0, "quality": 75, "compress": 1}
         r = None
-        for w in (0.5, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0, 5.0):
+        for attempt, w in enumerate((0.5, 0.5, 1.0, 2.0, 3.0), 1):
             r = c._send(payload)
             if r.get("error") != 50:
                 break
+            out(f"图像未就绪，自动重试中 ({attempt}/5)…")
             time.sleep(w)
         if r.get("error") != 0:
             out(f"拍照失败 error={r.get('error')}")
             return {"success": False, "photo_path": None, "result_path": None,
-                    "confs": [], "times": {}, "error": "拍照失败", "code": None}
-        for _ in range(20):
+                    "confs": [], "times": times, "error": "拍照失败（设备响应异常，请检查扫描仪连接）", "code": None}
+        # 等待照片文件落盘（0.25s 步进，上限 6s，避免静默久等）
+        for _ in range(24):
             if os.path.exists(photo_path) and os.path.getsize(photo_path) > 0:
                 break
-            time.sleep(0.5)
+            time.sleep(0.25)
         times["photo"] = time.perf_counter() - t0
         if not os.path.exists(photo_path):
             out("拍照未生成文件")
@@ -149,8 +153,16 @@ def capture_and_detect(input_dir: str, result_dir: str,
 
         # ---------- 编码 OCR ----------
         if do_ocr:
+            t2 = time.perf_counter()
             try:
                 from src.ocr import ocr_material_code, paddle_material_code
+                if ocr_backend == "paddle":
+                    from src.paddle_ocr import engine_state
+                    st = engine_state()
+                    if st["status"] == "loading":
+                        out("PaddleOCR 引擎预热中，等待加载完成…")
+                    elif st["status"] == "error":
+                        out(f"⚠ PaddleOCR 引擎上次加载失败: {st['msg']}（本次自动重试）")
                 if dets:
                     xyxy = np.asarray(dets[0]["xyxy"], np.float64)
                 else:
@@ -168,6 +180,9 @@ def capture_and_detect(input_dir: str, result_dir: str,
                     out(f"编码识别: {ocr_res['text']!r}（插件OCR）")
             except Exception as e:
                 out(f"编码识别失败: {e}")
+            times["ocr"] = time.perf_counter() - t2
+            if times["ocr"] >= 2.0:
+                out(f"识别耗时 {times['ocr']:.1f} s（含引擎首次加载或设备等待）")
     finally:
         c.close()
 

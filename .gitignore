@@ -32,3 +32,5 @@ Desktop.ini
 
 # ===== 模型权重（当前纳入版本库，勿取消注释） =====
 # weights/*.pt
+# ===== Local PaddleOCR model cache (downloaded at runtime; too large for repo) =====
+weights/paddlex_cache/

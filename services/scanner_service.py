@@ -94,7 +94,7 @@ def _ocr_with_plugin(rectified, dets, log: LogFn = None,
     except OSError:
         license_key = ""
     hh, ww = rectified.shape[:2]
-    c = CZURClient(timeout=30)
+    c = CZURClient(timeout=15)
     try:
         c.connect_all()
         r = c.initialize(license_key)
