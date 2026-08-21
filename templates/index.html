@@ -56,6 +56,23 @@
   button.ghost:hover { background: #30363d; }
   .hint { color: #8b949e; font-size: 12px; }
   .mono { font-family: Consolas, monospace; }
+  /* PDF 批量识别：进度条与结果列表 */
+  .pdfbar { width: 100%; height: 8px; background: #21262d; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .pdfbar > div { height: 100%; background: #1f6feb; width: 0%; transition: width .3s; }
+  .pdfrow { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid #21262d; font-size: 13px; }
+  .pdfrow:last-child { border-bottom: none; }
+  .pdfrow .picon { font-size: 18px; width: 24px; text-align: center; }
+  .pdfrow .pno { color: #8b949e; width: 54px; }
+  .pdfrow .pcode { font-family: Consolas, monospace; font-size: 14px; color: #58a6ff; flex: 1; }
+  .pdfrow .pconf { color: #8b949e; font-size: 12px; width: 56px; }
+  .pdfrow .pmeta { font-size: 12px; color: #8b949e; }
+  .pdfrow a.pview { color: #58a6ff; font-size: 12px; cursor: pointer; text-decoration: underline; }
+  .pdfrow .ok { color: #3fb950; } .pdfrow .warn { color: #d29922; } .pdfrow .bad { color: #f85149; }
+  /* 预览大图 lightbox */
+  #lightbox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.85); z-index: 999; text-align: center; padding: 24px; }
+  #lightbox img { max-width: 92vw; max-height: 88vh; border: 1px solid #30363d; border-radius: 6px; }
+  #lightbox .lbclose { position: absolute; top: 12px; right: 20px; color: #fff; font-size: 28px; cursor: pointer; }
+  #lightbox .lbcaption { color: #8b949e; font-size: 13px; margin-top: 8px; }
   #log0, #log1 {
     width: 100%; height: 240px; resize: vertical;
     background: #010409; color: #7ee787; border: 1px solid #30363d;
@@ -197,6 +214,23 @@
   </div>
 
   <div class="card">
+    <h3>📄 PDF 图纸批量识别</h3>
+    <div class="row">
+      <span class="hint">上传多张物料图纸扫描成的 PDF（几十页），逐页识别并按页面顺序列出结果：</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="file" id="pdfFile" accept=".pdf">
+      <button class="ghost" onclick="doPdfUpload()">🚀 上传 PDF 并批量识别</button>
+    </div>
+    <div class="statusline" id="pdfStatus" style="margin-top:8px"></div>
+    <div id="pdfProgress" style="margin-top:10px;font-size:13px;color:#8b949e;display:none">
+      <span id="pdfProgressText"></span>
+    </div>
+    <div id="pdfSummary" style="margin-top:8px;font-size:13px;color:#8b949e;display:none"></div>
+    <div id="pdfResultList" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
     <h3>② 识别结果</h3>
     <div class="row">
       <span style="color:#8b949e;font-size:14px">物料编码：</span>
@@ -228,6 +262,13 @@
     <h3>运行日志</h3>
     <div id="log1"></div>
   </div>
+</div>
+
+<!-- 大图预览 lightbox -->
+<div id="lightbox" onclick="if(event.target===this)closeLightbox()">
+  <span class="lbclose" onclick="closeLightbox()">×</span>
+  <img id="lbImg" alt="预览">
+  <div class="lbcaption" id="lbCaption"></div>
 </div>
 
 <!-- ================= 供应商管理弹窗 ================= -->
@@ -571,6 +612,83 @@ async function doUpload() {
     afterRecognition(r.result || {});
   });
 }
+// ---------------- PDF 批量识别 ----------------
+let _pdfPollTimer = null;
+async function doPdfUpload() {
+  const f = $("pdfFile").files[0];
+  if (!f) { setStatus("pdfStatus", "请先选择 PDF 文件", "err"); return; }
+  if (!f.name.toLowerCase().endsWith(".pdf")) { setStatus("pdfStatus", "仅支持 PDF 文件", "err"); return; }
+  const supplierId = selectedSupplierId();
+  if (!supplierId) { setStatus("pdfStatus", "请先在顶栏选择供应商（用于 BOM 匹配归集）", "err"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("supplier_id", supplierId);
+  fd.append("library_folder", $("libFolder").value.trim() || "");
+  setStatus("pdfStatus", "上传 PDF 中…", "busy");
+  $("pdfProgress").style.display = "";
+  $("pdfSummary").style.display = "none";
+  $("pdfResultList").innerHTML = "";
+  try {
+    const d = await api("/api/recognize-pdf", { method: "POST", body: fd });
+    if (!d.ok) { setStatus("pdfStatus", "上传失败：" + (d.msg || ""), "err"); return; }
+    setStatus("pdfStatus", "已上传「" + f.name + "」，共约 " + (d.total_pages || "?") + " 页，开始识别…", "busy");
+    _pdfPollTimer = setInterval(pollPdfProgress, 400);
+  } catch (e) {
+    setStatus("pdfStatus", "上传异常：" + e, "err");
+  }
+}
+async function pollPdfProgress() {
+  let d;
+  try { d = await api("/api/pdf/progress"); } catch (e) { return; }
+  const total = d.total || 0, cur = d.current || 0;
+  $("pdfProgress").style.display = "";
+  $("pdfProgress").innerHTML =
+    '<div class="pdfbar"><div style="width:' + (total ? Math.round(cur / total * 100) : 0) + '%"></div></div>' +
+    '<span id="pdfProgressText">已处理 ' + cur + ' / ' + total + ' 页</span>';
+  if (d.pages && d.pages.length) renderPdfList(d.pages, d.status);
+  if (d.status === "done" || d.status === "error") {
+    clearInterval(_pdfPollTimer); _pdfPollTimer = null;
+    renderPdfSummary(d);
+    setStatus("pdfStatus", d.status === "done" ? "PDF 识别完成" : "PDF 识别失败", d.status === "done" ? "ok" : "err");
+  }
+}
+function renderPdfSummary(d) {
+  const r = d.result || {};
+  const el = $("pdfSummary");
+  el.style.display = "";
+  if (d.status === "error") { el.innerHTML = "❌ 识别失败：" + (r.error || d.lines.slice(-1)[0] || "未知"); el.style.color = "#f85149"; return; }
+  el.style.color = "#8b949e";
+  el.innerHTML = "✅ 完成：共 " + (r.total || 0) + " 页，识别出 " + (r.scanned || 0) + " 页，命中 BOM 并归集 " + (r.matched || 0) + " 页，总耗时 " + (r.took != null ? r.took + "s" : "—") +
+    ((r.collect_codes && r.collect_codes.length) ? ("；归集编码：" + r.collect_codes.join(", ")) : "");
+}
+function renderPdfList(pages, status) {
+  const list = $("pdfResultList");
+  const rows = pages.map(p => {
+    let icon = "⏳", cls = "";
+    if (p.scanned) { icon = (p.bom_matched ? "✅" : "⚠️"); cls = p.bom_matched ? "ok" : "warn"; }
+    else if (p.success === false) { icon = "❌"; cls = "bad"; }
+    else { icon = "❌"; cls = "bad"; } // 未识别到
+    const code = p.scanned ? escapeHtml(p.code) : '<span class="bad">未识别到编码</span>';
+    const preview = p.annotated ?
+      `<a class="pview" onclick="openLightbox('/scans/pdf_result/${p.annotated}', '第 ${p.page} 页 检测标注图')">查看</a>` :
+      (p.image_url ? `<a class="pview" onclick="openLightbox('/scans/pdf_pages/${p.image_url}', '第 ${p.page} 页')">原图</a>` : "");
+    return `<div class="pdfrow">
+      <span class="picon ${cls}">${icon}</span>
+      <span class="pno">第 ${p.page} 页</span>
+      <span class="pcode">${code}</span>
+      <span class="pconf">${p.conf != null ? "conf " + p.conf : ""}</span>
+      <span class="pmeta">${p.bom_matched ? "已匹配" : ""}</span>
+      <span>${preview}</span>
+    </div>`;
+  }).join("");
+  list.innerHTML = rows || '<div class="hint">尚无页面结果</div>';
+}
+function openLightbox(src, caption) {
+  $("lbImg").src = src;
+  $("lbCaption").textContent = caption || "";
+  $("lightbox").style.display = "block";
+}
+function closeLightbox() { $("lightbox").style.display = "none"; }
 function useCandidate(el) {
   $("recognizedCode").value = el.dataset.code;
   setStatus("scanStatus", "已选用候选编码，可点「按此编码搜索并归集」", "ok");

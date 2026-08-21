@@ -142,6 +142,111 @@ def _start_background_collect(code: str, candidates, supplier, library_folder: s
     return token
 
 
+# ---------------- PDF 批量识别（多页图纸，独立槽位） ----------------
+# 与主任务槽位 _job 分离：PDF 有几十页、逐页处理，不应阻塞单张"一键拍照"。
+# 状态里存逐页结果列表 + 总体进度，前端轮询 /api/pdf/progress 逐页刷新。
+PDF_UPLOAD_DIR = os.path.join(DATA_DIR, "scans", "pdf_upload")
+PDF_PAGE_DIR = os.path.join(DATA_DIR, "scans", "pdf_pages")
+PDF_RESULT_DIR = os.path.join(DATA_DIR, "scans", "pdf_result")
+for _d in (PDF_UPLOAD_DIR, PDF_PAGE_DIR, PDF_RESULT_DIR):
+    os.makedirs(_d, exist_ok=True)
+
+_pdf_job = {
+    "status": "idle",          # idle / running / done / error
+    "pdf_name": "",
+    "total": 0,                # 总页数
+    "current": 0,              # 已处理页数
+    "pages": [],               # 每页结果（渲染+识别完整后 append）
+    "lines": [],
+    "result": None,            # 最终汇总（含总耗时/命中数等）
+    "supplier_id": None,
+    "library_folder": "",
+    "lock": threading.Lock(),
+}
+
+
+def _pdf_append(line: str) -> None:
+    with _pdf_job["lock"]:
+        _pdf_job["lines"].append(line)
+
+
+def _run_pdf_recognize(pdf_path: str, supplier_id, library_folder) -> None:
+    """PDF 批量识别主逻辑：渲染 → 逐页扫描 → 命中 BOM 的页码后台归集。"""
+    import services.pdf_service as ps
+    import services.pdf_batch as pb
+    from services.bom_service import normalize_code
+    engine = (config_store.load_config().get("ocr_engine") or "paddle")
+
+    def log(m):
+        _pdf_append(m)
+
+    t0 = time.perf_counter()
+    try:
+        # 0) 渲染全部页（用时间戳前缀保证唯一，避免并发/重复上传文件名冲突）
+        log(f"识别引擎: {'PaddleOCR（本地）' if engine == 'paddle' else '插件OCR'}")
+        run_prefix = f"pdf_{int(time.time() * 1000)}"
+        render_dir = PDF_PAGE_DIR
+        pages_meta = ps.render_all_pages(pdf_path, render_dir, base=run_prefix,
+                                         dpi=300, log=log)
+        if not pages_meta:
+            raise RuntimeError("PDF 渲染失败（无有效页）")
+        page_paths = [r["path"] for r in pages_meta if r["ok"]]
+        total = len(page_paths)
+        with _pdf_job["lock"]:
+            _pdf_job["total"] = total
+            _pdf_job["status"] = "running"
+
+        # 1) 逐页识别（on_page 实时刷新进度 + 判断 BOM 命中/启动归集）
+        known = {normalize_code(r.code) for r in _bom.rows}
+        matched_codes = set()
+        page_results = []
+
+        def finish_page(res, idx):
+            """每页识别完成后：判断 BOM 命中、启动后台归集、实时写入进度。"""
+            nonlocal page_results
+            bom_hit = False
+            if res.get("scanned"):
+                cands = res.get("candidates") or []
+                bom_hit = any(normalize_code(c) in known
+                              for c in [res["code"]] + cands)
+                if bom_hit and supplier_id and res["code"]:
+                    supplier = supplier_store.get_supplier(supplier_id)
+                    if supplier and supplier.get("path"):
+                        token = _start_background_collect(
+                            res["code"], cands, supplier, library_folder,
+                            f"PDF 第{res['page']}页")
+                        res["collect_token"] = token
+                        matched_codes.add(res["code"])
+            res["bom_matched"] = bom_hit
+            page_results.append(res)
+            with _pdf_job["lock"]:
+                _pdf_job["pages"] = list(page_results)
+                _pdf_job["current"] = idx
+
+        pdf_results = pb.scan_pdf_pages(
+            pdf_path, page_paths, PDF_RESULT_DIR,
+            ocr_backend=engine, log=log, on_page=finish_page)
+
+        dt = time.perf_counter() - t0
+        scanned = sum(1 for r in pdf_results if r.get("scanned"))
+        matched = sum(1 for r in pdf_results if r.get("bom_matched"))
+        log(f"PDF 识别完成（总耗时 {dt:.1f}s）：{total} 页，"
+            f"识别出 {scanned} 页，命中 BOM {matched} 页")
+        with _pdf_job["lock"]:
+            _pdf_job["status"] = "done"
+            _pdf_job["result"] = {
+                "ok": True, "total": total, "scanned": scanned,
+                "matched": matched, "collect_codes": sorted(matched_codes),
+                "took": round(dt, 1),
+            }
+    except Exception as e:
+        log(f"PDF 批量识别失败: {e}")
+        with _pdf_job["lock"]:
+            _pdf_job["status"] = "error"
+            _pdf_job["result"] = {"ok": False, "error": str(e), "total": 0,
+                                  "scanned": 0, "matched": 0, "took": 0}
+
+
 # ---------------- 启动预热 ----------------
 # 预热状态（供前端展示："预热中/就绪/失败原因"）
 _warmup = {"state": "warming", "yolo": "", "paddle": ""}
@@ -579,8 +684,61 @@ def api_recognize_upload():
     return jsonify({"ok": True, "filename": name})
 
 
+# ---------------- PDF 批量识别 API ----------------
+@app.route("/api/recognize-pdf", methods=["POST"])
+def api_recognize_pdf():
+    """上传 PDF 并启动批量识别（返回 pdf_token / total 页数预读）。"""
+    with _pdf_job["lock"]:
+        if _pdf_job["status"] == "running":
+            return jsonify({"ok": False, "msg": "已有 PDF 正在识别，请先等待完成"}), 409
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"ok": False, "msg": "未收到文件"}), 400
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext != ".pdf":
+        return jsonify({"ok": False, "msg": f"不支持的格式（仅 PDF）: {ext}"}), 400
+    supplier_id = request.form.get("supplier_id", "")
+    library_folder = request.form.get("library_folder", "")
+    name = f"pdf_{int(time.time() * 1000)}.pdf"
+    path = os.path.join(PDF_UPLOAD_DIR, name)
+    f.save(path)
+    # 预读页数（读 PDF 元数据，不渲染）
+    try:
+        import services.pdf_service as ps
+        n = ps.page_count(path)
+    except Exception as e:
+        n = 0
+    with _pdf_job["lock"]:
+        _pdf_job.update({
+            "status": "running", "pdf_name": f.filename, "total": n,
+            "current": 0, "pages": [], "lines": [], "result": None,
+            "supplier_id": supplier_id, "library_folder": library_folder,
+        })
+    threading.Thread(target=_run_pdf_recognize,
+                     args=(path, supplier_id, library_folder),
+                     daemon=True).start()
+    return jsonify({"ok": True, "pdf_token": int(time.time() * 1000),
+                    "total_pages": n})
+
+
+@app.route("/api/pdf/progress")
+def api_pdf_progress():
+    """返回 PDF 批量识别进度（前端轮询，逐页刷新）。"""
+    with _pdf_job["lock"]:
+        return jsonify({
+            "status": _pdf_job["status"],
+            "pdf_name": _pdf_job["pdf_name"],
+            "total": _pdf_job["total"],
+            "current": _pdf_job["current"],
+            "pages": _pdf_job["pages"],
+            "lines": list(_pdf_job["lines"])[-60:],
+            "result": _pdf_job["result"],
+        })
+
+
 # ---------------- 图片访问 ----------------
-_IMAGE_DIRS = {"input": SCAN_INPUT, "result": SCAN_RESULT, "upload": UPLOAD_DIR}
+_IMAGE_DIRS = {"input": SCAN_INPUT, "result": SCAN_RESULT, "upload": UPLOAD_DIR,
+               "pdf_pages": PDF_PAGE_DIR, "pdf_result": PDF_RESULT_DIR}
 
 
 @app.route("/scans/<folder>/<name>")
