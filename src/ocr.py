@@ -29,8 +29,13 @@ _LETTER_FIX = str.maketrans({
     "0": "O", "1": "I", "5": "S", "8": "B", "6": "G", "2": "Z", "4": "A",
 })
 
-# 第二段歧义字符（OCR 常见混淆，用于生成候选编码）：1↔I、l→I、0↔O
-_SECOND_AMBIG = {"1": "I", "I": "1", "l": "I", "0": "O", "O": "0"}
+# 第二段歧义字符（OCR 常见混淆，用于生成候选编码）：1↔I、l→I、0↔O、2↔Z、I↔T
+# （2↔Z 为 2026-08-24 新增：理光扫描件实测 rec 把图上 '2' 稳定读成 'Z'
+#  如 T.MH2IC→T.MHZIC；由候选 + BOM 已知编码裁决，绝不强改真含 Z 的编码）
+# （I↔T 为同日补录：p7 实测 rec 把 'T.MH2IC.01.05.013A' 读成 'T.MHZTC...'，
+#   '2'→'Z' 与 'I'→'T' 同时发生，候选路径即可恢复真值；同样只生成候选，不改 base）
+_SECOND_AMBIG = {"1": "I", "I": "1", "l": "I", "0": "O", "O": "0",
+                 "2": "Z", "Z": "2", "I": "T", "T": "I"}
 
 
 def crop_region(rectified: np.ndarray, xyxy: np.ndarray, scale: int = 2) -> np.ndarray:
@@ -64,12 +69,17 @@ def clean_code(text: str) -> str:
     策略：去中文/空白后取字母数字核心串，滑动 14 字符窗口，
     按位置归类为 5 段（1字母/5字母/2数字/2数字/3数字+1字母），
     每段做混淆修正，最终必须通过严格正则校验；不通过返回空（宁缺毋滥）。
+    2026-08-24 修复对齐：不再返回"第一个通过校验的窗口"，而是取
+    "修正代价最小"的窗口（同分取更早）——修掉首过窗口差一位错排问题
+    （如 raw='554eny : T. LEEDS. 02. 01. 0414' 旧版错出
+     'Y.TLEED.50.20.104I'，正确窗口 'T.LEEDS.02.01.041A' 代价更小）。
     """
     if not text:
         return ""
     core = re.sub(r"[^A-Za-z0-9]", "", text).upper()
     if len(core) < 14:
         return ""
+    best, best_fixes = "", None
     for start in range(len(core) - 13):
         win = core[start:start + 14]
         p1 = win[0].translate(_LETTER_FIX)
@@ -79,13 +89,21 @@ def clean_code(text: str) -> str:
         p4 = win[8:10].translate(_DIGIT_FIX)
         p5 = win[10:13].translate(_DIGIT_FIX) + win[13].translate(_LETTER_FIX)
         cand = f"{p1}.{p2}.{p3}.{p4}.{p5}"
-        if _STRICT.match(cand):
-            return cand
-    return ""  # 严格模式：不符合格式不输出
+        if not _STRICT.match(cand):
+            continue
+        # 对齐评分：统计该窗口实际发生替换的字符数，替换越少越可信
+        fixes = ((win[0] != p1)
+                 + sum(a != b for a, b in zip(win[6:8], p3))
+                 + sum(a != b for a, b in zip(win[8:10], p4))
+                 + sum(a != b for a, b in zip(win[10:13], p5[:3]))
+                 + (win[13] != p5[-1]))
+        if best_fixes is None or fixes < best_fixes:
+            best, best_fixes = cand, fixes
+    return best  # 严格模式：不符合格式不输出
 
 
 def clean_code_candidates(text: str) -> list:
-    """在 clean_code 基础上，对第二段歧义字符（1↔I、0↔O、l→I）生成候选编码。
+    """在 clean_code 基础上，对第二段歧义字符（1↔I、0↔O、2↔Z、l→I）生成候选编码。
 
     返回列表，首项为原样结果（与 clean_code 一致），其余为替换候选；
     第二段无歧义字符时只返回 [原样]。用于"OCR 把 I 识别成 1"类问题的
