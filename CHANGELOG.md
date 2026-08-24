@@ -7,6 +7,58 @@
 
 ---
 
+## [v1.4.3] - 2026-08-24
+
+### 🚀 新增 RapidOCR (onnxruntime) 识别后端并设为默认（阶段三落地）
+
+**背景**：用户实测 9 页理光扫描件识别 19s+。排查结论：
+- 应用确实在跑 PaddleOCR（CPU 版，Py3.13 无 GPU wheel）：扫描阶段 ~12s/9页（1.33s/页，
+  其中 rec ~0.9s/页）+ 渲染 ~3-4s + 冷启动引擎加载 ~6s → 19s+ 属实，非异常。
+- **信息更正**：v1.4.1/1.4.2 日志/CHANGELOG 里的 "OCR 9 页 ~4s" 实为 **EasyOCR 兜底** 数据——
+  08-24 发现 `weights/paddlex_cache/.../PP-OCRv6_medium_rec/inference.yml` ACL 只有
+  SYSTEM/管理员，探针进程（非管理员令牌）读不了 → paddle 加载失败静默回退 EasyOCR，
+  而 `scanner_service` 日志标签写死 "PaddleOCR" 未暴露；用户应用因以管理员权限运行
+  一直是真 paddle。真实 paddle 扫描即 ~12s。
+- Paddle 模型缓存 ACL 权限是悬空隐患（普通权限重启应用会静默回退 EasyOCR）。
+
+**改动**：
+1. 新增 `src/rapid_ocr.py`：与 `paddle_ocr.py` 同构的引擎单例（模块级锁 + 就绪事件 +
+   engine_state），后端 `rapidocr-onnxruntime 1.2.3`（onnxruntime 1.28 已装，模型随包自带）。
+   - 关键调参（实测定稿）：`det_limit_side_len=320`（默认 min 模式放大到 736 会把
+     116x423 裁剪框放大成 ~2946x736 大图、CPU ~1.5s/页；320 只放大 ~2.8×）；
+     `det_model_path=None` 必需（rapidocr 的 update_det_params 对任何 det_* 参数都要求该键）；
+     `use_cuda + det/cls/rec_use_cuda`：本机已装 onnxruntime-gpu（Py3.13 有 wheel，
+     paddle GPU 没有此路），CUDA 库齐备时自动走 GPU（每页几十 ms），否则自动回退 CPU。
+2. `src/ocr.py`：新增 `rapid_material_code`（与 paddle_material_code 同构，共享
+   `_prepare_crop` 裁剪/倍率逻辑）；候选/BOM 裁决机制引擎无关，无需改动。
+3. `scanner_service._ocr_with_plugin`、`src/czur_capture.capture_and_detect`：新增 rapid 分支
+   （拍照 / 上传单图 / PDF 批量三路全通）。
+4. `app.py`：启动预热按配置引擎加载（rapid 或 paddle），状态/日志按实际引擎显示。
+5. `services/config_store.py`：默认引擎改为 rapid；前端顶栏下拉框新增
+   RapidOCR（onnxruntime）选项，识别引擎可随时切换（新任务生效）。
+6. `AGENTS.md`：记录 rapid 后端知识点。
+
+**验证**（9 页理光件，同一 YOLO 检测管线，2026-08-24 实测定稿）：
+
+| 判定 | PaddleOCR（应用内实测） | RapidOCR CPU | RapidOCR GPU（onnxruntime-gpu） |
+|------|:---:|:---:|:---:|
+| 精确命中 | 1/9（其余 6 页靠候选 BOM 裁决） | **7/9** | **7/9（同模型，结果一致）** |
+| 错码 | 0/9 | 0/9 | 0/9 |
+| 未识别（p1/p2 工程编码，约定） | 2/9 | 2/9 | 2/9 |
+| OCR 单页（排除管线） | ~0.9s | ~0.87s | **~0.13s（热态，首调含 CUDA 预热 ~1s）** |
+| 端到端扫描 9 页 | ~12s（应用内计时） | ~11.7s | **~6.6s**（管线固有 ~0.6s/页） |
+| 引擎首载 | ~6s | ~1s | ~1s |
+
+- rapid 把 '2' 直读成 `T.MH2IC`（paddle 全部读 Z 靠候选纠）、p3 尾字符直读 `A`；
+  精确命中率从 1/9 提升到 7/9，BOM 自动归集更可靠、人工干预更少。
+- 模型不依赖 `weights/paddlex_cache`——Paddle 缓存 ACL 隐患随默认引擎切换消失。
+- **GPU 加速已实测生效**（RTX4060）：`onnxruntime-gpu 1.24.1`（CUDA 12.x，勿装 1.29，
+  那版要 CUDA 13 库）+ `src/rapid_ocr._ensure_cuda_dll_path()` 复用 torch 自带的
+  CUDA 12.4/cuDNN 9 DLL（`torch\lib` 加入搜索路径）；另 monkeypatch 修复 rapidocr
+  `update_cls/rec_params` 前缀 bug（只写无效键，Cls/Rec 永远 CPU）——三处合起来
+  det/cls/rec 会话全部 `CUDAExecutionProvider`，OCR 0.87s → ~0.13s/页。
+  CPU 机器无 onnxruntime-gpu 时自动回落 CPU，不影响使用。
+
 ## [v1.4.2] - 2026-08-24
 
 ### 🎯 修复：OCR 物料编码候选歧义（2↔Z、I↔T）+ 清洗窗口取最小修正代价

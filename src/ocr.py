@@ -51,7 +51,7 @@ def crop_region(rectified: np.ndarray, xyxy: np.ndarray, scale: int = 2) -> np.n
 
 
 def paddle_crop_scale(crop_hw) -> int:
-    """PaddleOCR 裁剪放大倍率：框已经够大就不再 2 倍放大。
+    """OCR 裁剪放大倍率（paddle/rapid 共用）：框已经够大就不再 2 倍放大。
 
     实测（CPU 版 Paddle）：PDF 扫描编码框约 280x70、高拍仪约 620x140，
     scale=1 与 scale=2 准确率相同，2 倍放大只让 OCR 从 ~1.3s 拖到 ~1.9s/页。
@@ -61,6 +61,16 @@ def paddle_crop_scale(crop_hw) -> int:
     if min(h, w) >= 56 and max(h, w) >= 220:
         return 1
     return 2
+
+
+def _prepare_crop(rectified: np.ndarray, xyxy: np.ndarray) -> np.ndarray:
+    """按检测框裁剪并套用自适应倍率（v1.4.1：大框不再 2 倍放大）。paddle/rapid 共用。"""
+    crop = crop_region(rectified, xyxy, scale=1)
+    scale = paddle_crop_scale(crop.shape[:2])
+    if scale != 1:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale,
+                          interpolation=cv2.INTER_CUBIC)
+    return crop
 
 
 def clean_code(text: str) -> str:
@@ -167,16 +177,36 @@ def paddle_material_code(rectified: np.ndarray, xyxy: np.ndarray) -> dict:
     会短暂等待引擎加载完成后再识别——避免对 6~7s 的模型加载做重复尝试。
     """
     from src.paddle_ocr import ocr_image_crop, wait_engine_ready, _get_engine
-    crop = crop_region(rectified, xyxy, scale=1)
-    scale = paddle_crop_scale(crop.shape[:2])
-    if scale != 1:
-        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    crop = _prepare_crop(rectified, xyxy)
     raw = ""
     # 先确保引擎被触发加载（预热线程可能仍在跑），再等待它就绪——
     # 若只 wait 而无人触发加载，会空等 12s（本调用自身不点着引擎）。
     _get_engine()  # 触发（若已由预热加载则秒回）
     if not wait_engine_ready(timeout=15.0):
         return {"text": "", "raw": "", "error": "PaddleOCR 引擎未就绪",
+                "candidates": []}
+    try:
+        raw = (ocr_image_crop(crop) or "").strip()
+    except Exception:
+        raw = ""
+    return {"text": clean_code(raw), "raw": raw,
+            "error": None if raw else "识别为空",
+            "candidates": clean_code_candidates(raw)}
+
+
+def rapid_material_code(rectified: np.ndarray, xyxy: np.ndarray) -> dict:
+    """用 RapidOCR（onnxruntime，本地）识别编码区域，返回同构结果。
+
+    与 paddle_material_code 完全同构：同一套裁剪/自适应倍率、格式校验与候选逻辑，
+    仅引擎不同。优势：CPU 上更快、模型不依赖 weights/paddlex_cache
+    （天然绕开 Paddle 模型缓存权限损坏的隐患）。
+    """
+    from src.rapid_ocr import ocr_image_crop, wait_engine_ready, _get_engine
+    crop = _prepare_crop(rectified, xyxy)
+    raw = ""
+    _get_engine()  # 触发加载（若已由预热加载则秒回）
+    if not wait_engine_ready(timeout=20.0):
+        return {"text": "", "raw": "", "error": "RapidOCR 引擎未就绪",
                 "candidates": []}
     try:
         raw = (ocr_image_crop(crop) or "").strip()

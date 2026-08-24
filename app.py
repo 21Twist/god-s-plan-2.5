@@ -183,7 +183,7 @@ def _run_pdf_recognize(pdf_path: str, supplier_id, library_folder) -> None:
     t0 = time.perf_counter()
     try:
         # 0) 渲染全部页（用时间戳前缀保证唯一，避免并发/重复上传文件名冲突）
-        log(f"识别引擎: {'PaddleOCR（本地）' if engine == 'paddle' else '插件OCR'}")
+        log(f"识别引擎: {'RapidOCR（onnxruntime）' if engine == 'rapid' else ('PaddleOCR（本地）' if engine == 'paddle' else '插件OCR')}")
         run_prefix = f"pdf_{int(time.time() * 1000)}"
         render_dir = PDF_PAGE_DIR
         pages_meta = ps.render_all_pages(pdf_path, render_dir, base=run_prefix,
@@ -253,7 +253,7 @@ _warmup = {"state": "warming", "yolo": "", "paddle": ""}
 
 
 def _warmup_backend() -> None:
-    """后台预热 YOLO 检测器 + PaddleOCR 引擎（模块级单例），
+    """后台预热 YOLO 检测器 + OCR 引擎（模块级单例，按配置 ocr_engine 选 RapidOCR 或 PaddleOCR），
     把 CUDA 初始化 / 模型加载的一次性开销移出用户按键时间轴。"""
     try:
         import services.scanner_service as sc
@@ -263,19 +263,23 @@ def _warmup_backend() -> None:
     except Exception as e:
         _warmup["yolo"] = f"失败: {e}"
         print(f"[warmup] YOLO 预热失败（不影响使用）: {e}")
+    engine = (config_store.load_config().get("ocr_engine") or "paddle")
     try:
-        from src.paddle_ocr import _get_engine, engine_state, _EXTRA
+        if engine == "rapid":
+            from src.rapid_ocr import _get_engine, engine_state, _EXTRA
+        else:
+            from src.paddle_ocr import _get_engine, engine_state, _EXTRA
         _get_engine()
         st = engine_state()
         _warmup["paddle"] = st["status"]
-        _warmup["backend"] = _EXTRA.get("backend", "")  # "paddle"/"easyocr"
+        _warmup["backend"] = _EXTRA.get("backend", engine)  # "paddle"/"easyocr"/"rapid"
         if _warmup["backend"] == "easyocr":
             print("[warmup] PaddleOCR 加载失败，已自动回退 EasyOCR（本地）")
         else:
-            print("[warmup] PaddleOCR 引擎预热完成")
+            print(f"[warmup] {engine} 引擎预热完成")
     except Exception as e:
         _warmup["paddle"] = f"失败: {e}"
-        print(f"[warmup] PaddleOCR 预热失败（不影响使用）: {e}")
+        print(f"[warmup] {engine} 预热失败（不影响使用）: {e}")
     yolo_ok = _warmup.get("yolo") == "ok"
     paddle_ok = _warmup.get("paddle") in ("ready", "", None)
     _warmup["state"] = "ready" if (yolo_ok and paddle_ok) else "warmup_failed"
@@ -437,9 +441,10 @@ def _run_capture(supplier_id, library_folder) -> None:
 
 def _run_upload(image_path: str, supplier_id, library_folder) -> None:
     engine = (config_store.load_config().get("ocr_engine") or "paddle")
-    # 仅插件 OCR 需要 CZUR 插件在线；PaddleOCR 为本地识别，可离线工作
-    if engine == "paddle":
-        _job_append("识别引擎: PaddleOCR（本地，无需 CZUR 插件）")
+    # 插件 OCR 需要 CZUR 插件在线；RapidOCR/PaddleOCR 为本地识别，可离线工作
+    if engine in ("rapid", "paddle"):
+        name = "RapidOCR（onnxruntime）" if engine == "rapid" else "PaddleOCR（本地）"
+        _job_append(f"识别引擎: {name}（无需 CZUR 插件）")
     else:
         ok, msg = _ensure_czur_plugin(_job_append)
         if not ok:

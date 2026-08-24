@@ -155,14 +155,16 @@ def capture_and_detect(input_dir: str, result_dir: str,
         if do_ocr:
             t2 = time.perf_counter()
             try:
-                from src.ocr import ocr_material_code, paddle_material_code
-                if ocr_backend == "paddle":
-                    from src.paddle_ocr import engine_state
-                    st = engine_state()
+                from src.ocr import ocr_material_code, paddle_material_code, rapid_material_code
+                if ocr_backend in ("paddle", "rapid"):
+                    from src.paddle_ocr import engine_state as pd_state
+                    from src.rapid_ocr import engine_state as rp_state
+                    st = pd_state() if ocr_backend == "paddle" else rp_state()
                     if st["status"] == "loading":
-                        out("PaddleOCR 引擎预热中，等待加载完成…")
+                        out(f"{'PaddleOCR' if ocr_backend == 'paddle' else 'RapidOCR'} 引擎预热中，等待加载完成…")
                     elif st["status"] == "error":
-                        out(f"⚠ PaddleOCR 引擎上次加载失败: {st['msg']}（本次自动重试）")
+                        out(f"⚠ {'PaddleOCR' if ocr_backend == 'paddle' else 'RapidOCR'} 引擎上次加载失败: "
+                            f"{st['msg']}（本次自动重试）")
                 if dets:
                     xyxy = np.asarray(dets[0]["xyxy"], np.float64)
                 else:
@@ -175,6 +177,13 @@ def capture_and_detect(input_dir: str, result_dir: str,
                         out(f"编码识别 (PaddleOCR): {ocr_res['text']!r}")
                     else:
                         out(f"编码识别 (PaddleOCR): 未识别到有效编码 (raw={ocr_res['raw']!r})")
+                elif ocr_backend == "rapid":
+                    # 本地 RapidOCR(onnxruntime)：不依赖插件连接/Paddle 模型缓存，纯本地推理
+                    ocr_res = rapid_material_code(r.rectified, xyxy)
+                    if ocr_res.get("text"):
+                        out(f"编码识别 (RapidOCR): {ocr_res['text']!r}")
+                    else:
+                        out(f"编码识别 (RapidOCR): 未识别到有效编码 (raw={ocr_res['raw']!r})")
                 else:
                     ocr_res = ocr_material_code(r.rectified, xyxy, c)
                     out(f"编码识别: {ocr_res['text']!r}（插件OCR）")

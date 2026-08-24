@@ -65,11 +65,29 @@ def capture_scan(input_dir: str, result_dir: str, log: LogFn = None,
 
 def _ocr_with_plugin(rectified, dets, log: LogFn = None,
                      ocr_backend: str = "plugin") -> Optional[dict]:
-    """识别编码区域。ocr_backend="paddle" 时走本地 PaddleOCR（无需插件连接）；
+    """识别编码区域。ocr_backend="rapid" 走本地 RapidOCR(onnxruntime)；
+    "paddle" 走本地 PaddleOCR（无需插件连接）；
     否则用 CZUR 插件 OCR（每次新建连接：连接 → 初始化 → 打开设备 → OCR）。"""
     def out(msg):
         if log:
             log(msg)
+
+    if ocr_backend == "rapid":
+        try:
+            from src.ocr import rapid_material_code
+            hh, ww = rectified.shape[:2]
+            if dets:
+                xyxy = np.asarray(dets[0]["xyxy"], np.float64)
+            else:
+                xyxy = np.array([MAT_REL[0] * ww, MAT_REL[1] * hh,
+                                 MAT_REL[2] * ww, MAT_REL[3] * hh])
+            ocr_res = rapid_material_code(rectified, xyxy)
+            out(f"编码识别 (RapidOCR): {ocr_res.get('text')!r}" +
+                ("" if ocr_res.get("text") else f" (raw={ocr_res.get('raw')!r})"))
+            return ocr_res
+        except Exception as e:
+            out(f"RapidOCR 识别失败: {e}")
+            return None
 
     if ocr_backend == "paddle":
         try:
@@ -178,7 +196,7 @@ def recognize_image_file(image_path: str, result_dir: str,
         ocr_res = _ocr_with_plugin(rectified, dets, log=log,
                                    ocr_backend=ocr_backend)
         if ocr_res is not None and ocr_res.get("text"):
-            engine = "PaddleOCR" if ocr_backend == "paddle" else "插件OCR"
+            engine = "RapidOCR" if ocr_backend == "rapid" else ("PaddleOCR" if ocr_backend == "paddle" else "插件OCR")
             out(f"编码识别: {ocr_res.get('text')!r}（{engine}）")
         return {"success": True, "photo_path": image_path,
                 "result_path": result_path,

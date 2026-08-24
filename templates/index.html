@@ -144,7 +144,8 @@
   <button class="ghost" onclick="saveLibFolder()">保存</button>
   <span style="width:1px;height:24px;background:#30363d"></span>
   <label for="ocrEngine">识别引擎:</label>
-  <select id="ocrEngine" style="min-width:150px" onchange="saveOcrEngine()">
+  <select id="ocrEngine" style="min-width:170px" onchange="saveOcrEngine()">
+    <option value="rapid">RapidOCR（onnxruntime）</option>
     <option value="paddle">PaddleOCR（本地）</option>
     <option value="plugin">CZUR 插件 OCR</option>
   </select>
@@ -335,10 +336,11 @@ async function loadConfig() {
   CURRENT_SUPPLIER_ID = cfg.current_supplier_id || null;
   const wm = cfg.warmup || {};
   const topEl = $("topStatus");
+  const engineLabel = { rapid: "RapidOCR（onnxruntime）", paddle: "PaddleOCR", easyocr: "EasyOCR（兜底）" };
   if (topEl) {
     if (wm.state === "warming") topEl.textContent = "引擎预热中…";
     else if (wm.state === "ready") {
-      topEl.textContent = "引擎就绪" + (wm.backend ? "（" + wm.backend + "）" : "");
+      topEl.textContent = "引擎就绪" + (wm.backend ? "（" + (engineLabel[wm.backend] || wm.backend) + "）" : "");
       if (wm.backend === "easyocr") topEl.style.color = "#d29922";
     }
     else topEl.textContent = "引擎预热失败：" + ((wm.yolo && wm.yolo !== "ok" && wm.yolo) || (wm.paddle && wm.paddle !== "ready" && wm.paddle) || "未知");
@@ -358,7 +360,7 @@ async function saveOcrEngine() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...cfg, ocr_engine: v }),
   });
-  setStatus("topStatus", "识别引擎已保存：" + (v === "paddle" ? "PaddleOCR（本地）" : "CZUR 插件 OCR"), "ok");
+  setStatus("topStatus", "识别引擎已保存：" + (v === "rapid" ? "RapidOCR（onnxruntime）" : v === "paddle" ? "PaddleOCR（本地）" : "CZUR 插件 OCR"), "ok");
   setTimeout(() => setStatus("topStatus", ""), 2500);
 }
 async function saveLibFolder() {
