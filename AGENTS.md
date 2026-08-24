@@ -46,3 +46,10 @@
 - 真实设备测试：插件状态不稳定（忽好忽坏），先探测 `netstat 25014`；测试目录必须纯英文 + danger-full-access；拍照需关闭 CZURScanner/Demo 等占用摄像头的程序。
 - 测试脚本用后即删（`_xxx_test.py`），不留在交付目录。
 - 改完代码：同步桌面 + MD5 校验 + 语法检查（`ast.parse`）+ 清理 `__pycache__`。
+- **PDF 批量识别（v1.4）**：扫描件（每页一张大图，如 RICOH）必须抽嵌入原图 + 按 `page.rotation` 顺时针摆正，
+  **不要**对扫描件做 300/400/600 dpi 升档重渲（实测 9 页理光件：抽原图与 300dpi 识别率同为 7/9，
+  300dpi 更慢；失败 2 页是 YOLO 框到「工程编码」而非物料编码）。矢量 PDF 才走 300dpi 渲染。
+  入口：`app._run_pdf_recognize` → `pdf_service.render_all_pages` → `pdf_batch.scan_pdf_pages`。
+- **Paddle 裁剪倍率（v1.4.1）**：`ocr.paddle_material_code` 用 `paddle_crop_scale`，框够大（min≥56 且 max≥220）
+  不再 `scale=2`。9 页扫描件 OCR 17s→12s，编码不变。禁止改回固定 scale=2；禁止对 PDF 开 YOLO/OCR 并行
+  （CPU 争用红线）；禁止用纯 TextRecognition 替代 PaddleOCR.predict（中文标题干扰，准确率掉到 2/9）。

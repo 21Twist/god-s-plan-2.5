@@ -5,3 +5,4 @@ websocket-client>=1.6
 numpy>=1.26
 opencv-python>=4.9
 ultralytics>=8.4
+pymupdf>=1.24

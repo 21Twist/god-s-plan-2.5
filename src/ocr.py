@@ -45,6 +45,19 @@ def crop_region(rectified: np.ndarray, xyxy: np.ndarray, scale: int = 2) -> np.n
     return crop
 
 
+def paddle_crop_scale(crop_hw) -> int:
+    """PaddleOCR 裁剪放大倍率：框已经够大就不再 2 倍放大。
+
+    实测（CPU 版 Paddle）：PDF 扫描编码框约 280x70、高拍仪约 620x140，
+    scale=1 与 scale=2 准确率相同，2 倍放大只让 OCR 从 ~1.3s 拖到 ~1.9s/页。
+    仅小框（高拍仪远景/检测框偏小）才放大。
+    """
+    h, w = int(crop_hw[0]), int(crop_hw[1])
+    if min(h, w) >= 56 and max(h, w) >= 220:
+        return 1
+    return 2
+
+
 def clean_code(text: str) -> str:
     """严格按格式 A.AAAAA.NN.NN.NNNA 提取并强制修正 OCR 结果。
 
@@ -136,7 +149,10 @@ def paddle_material_code(rectified: np.ndarray, xyxy: np.ndarray) -> dict:
     会短暂等待引擎加载完成后再识别——避免对 6~7s 的模型加载做重复尝试。
     """
     from src.paddle_ocr import ocr_image_crop, wait_engine_ready, _get_engine
-    crop = crop_region(rectified, xyxy, scale=2)
+    crop = crop_region(rectified, xyxy, scale=1)
+    scale = paddle_crop_scale(crop.shape[:2])
+    if scale != 1:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     raw = ""
     # 先确保引擎被触发加载（预热线程可能仍在跑），再等待它就绪——
     # 若只 wait 而无人触发加载，会空等 12s（本调用自身不点着引擎）。

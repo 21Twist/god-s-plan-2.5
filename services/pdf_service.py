@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""PDF 图纸批量识别：把 PDF 逐页渲染为高清图片。
+"""PDF 图纸批量识别：把 PDF 逐页变成可供检测/OCR 的 PNG。
 
-设计要点
-- 用 PyMuPDF(fitz) 把 PDF 每页按指定 dpi 重新渲染为 PNG。
-  矢量 PDF 按 dpi 重画，位图扫描件受源文件物理分辨率限制。
-- 默认 300 dpi（A4 ≈ 2480x3508 像素），与 CZUR 实拍同量级，YOLO/Paddle 可直接识别。
-- 支持 dpi 档位策略：高 dpi 渲染更清晰，但文件更大、更慢；可对个别页自动升档。
+设计要点（2026-08-21 真实理光扫描件校准）
+- 扫描 PDF（每页一张大图，如 RICOH 复合机）优先**抽取嵌入原图**并按页旋转摆正，
+  避免把 ~200dpi 位图插值放大到 300dpi（更慢、更糊、识别率不变）。
+- 矢量 PDF / 抽原图失败时，再按 300dpi 用 PyMuPDF 渲染。
+- dpi 升档（400/600）对扫描件无效（清晰度受源图物理分辨率限制），默认不开。
 """
 from __future__ import annotations
 
@@ -13,90 +13,172 @@ import os
 import time
 
 
-# 渲染 dpi 档位：默认 300；识别失败/不稳时可升档
+# 渲染 dpi 档位：仅矢量 PDF 或抽原图失败时使用；扫描件不要升档
 DPI_TIERS = [300, 400, 600]
 
 
-def _dpi_matrix(dpi: int):
-    import fitz  # PyMuPDF；仅在真正解析 PDF 时导入，避免模块导入即报错
-    scale = dpi / 72.0  # PyMuPDF 以 72dpi 为 100%
-    return fitz.Matrix(scale, scale)
+def _open_pdf(pdf_path: str):
+    import pymupdf
+    return pymupdf.open(pdf_path)
 
 
 def page_count(pdf_path: str) -> int:
     """返回 PDF 页数（不渲染）。"""
-    import fitz
-    doc = fitz.open(pdf_path)
+    doc = _open_pdf(pdf_path)
     try:
         return doc.page_count
     finally:
         doc.close()
 
 
+def _rotate_png_clockwise(path: str, degrees: int) -> tuple:
+    """把 PNG 顺时针旋转 90 的倍数，返回 (w, h)。"""
+    import cv2
+    img = cv2.imread(path)
+    if img is None:
+        return 0, 0
+    k = (int(degrees) // 90) % 4
+    if k == 1:
+        img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+    elif k == 2:
+        img = cv2.rotate(img, cv2.ROTATE_180)
+    elif k == 3:
+        img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if k:
+        cv2.imwrite(path, img)
+    h, w = img.shape[:2]
+    return w, h
+
+
+def _try_extract_native(page, out_path: str) -> dict | None:
+    """扫描件：抽最大嵌入图。覆盖不足或图太小则返回 None，交给 300dpi 渲染。"""
+    import pymupdf
+    infos = page.get_image_info(xrefs=True) or []
+    if not infos:
+        return None
+    page_area = max(float(page.rect.width * page.rect.height), 1.0)
+    best = None
+    best_area = 0.0
+    for info in infos:
+        bbox = info.get("bbox")
+        if not bbox:
+            continue
+        x0, y0, x1, y1 = bbox
+        area = max(0.0, (x1 - x0) * (y1 - y0))
+        if area > best_area:
+            best_area = area
+            best = info
+    if best is None:
+        return None
+    cover = best_area / page_area
+    w, h = int(best.get("width") or 0), int(best.get("height") or 0)
+    # 必须是几乎铺满整页的大图，才视为扫描件；否则当矢量页渲染
+    if cover < 0.80 or min(w, h) < 800:
+        return None
+    xref = best.get("xref")
+    if not xref:
+        return None
+    pix = pymupdf.Pixmap(page.parent, xref)
+    try:
+        if pix.n - pix.alpha > 3:  # CMYK
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        pix.save(out_path)
+    finally:
+        pix = None
+    rot = int(page.rotation or 0) % 360
+    ow, oh = _rotate_png_clockwise(out_path, rot) if rot else (w, h)
+    if ow <= 0:
+        return None
+    return {"path": out_path, "w": ow, "h": oh, "dpi": 0,
+            "source": "native", "ok": True, "error": None}
+
+
 def render_page(pdf_path: str, page_index: int, out_path: str,
                 dpi: int = 300) -> dict:
-    """渲染 PDF 第 page_index 页(0起)为 PNG，返回 {path, w, h, dpi, ok, error}。"""
-    import fitz
-    doc = fitz.open(pdf_path)
+    """按 dpi 渲染 PDF 第 page_index 页(0起)为 PNG。矢量页用；扫描件请走 export_page。"""
+    import pymupdf
+    doc = pymupdf.open(pdf_path)
     try:
         page = doc[page_index]
-        pix = page.get_pixmap(matrix=_dpi_matrix(dpi), alpha=False)
+        scale = dpi / 72.0
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         pix.save(out_path)
         return {"path": out_path, "w": pix.width, "h": pix.height,
-                "dpi": dpi, "ok": True, "error": None}
+                "dpi": dpi, "source": "render", "ok": True, "error": None}
     except Exception as e:
         return {"path": out_path, "w": 0, "h": 0, "dpi": dpi,
-                "ok": False, "error": str(e)}
+                "source": "render", "ok": False, "error": str(e)}
     finally:
         doc.close()
 
 
+def export_page(pdf_path: str, page_index: int, out_path: str,
+                dpi: int = 300) -> dict:
+    """导出一页：扫描件抽原图，否则 300dpi 渲染。"""
+    doc = _open_pdf(pdf_path)
+    try:
+        native = _try_extract_native(doc[page_index], out_path)
+        if native and native.get("ok"):
+            return native
+    except Exception:
+        pass
+    finally:
+        doc.close()
+    return render_page(pdf_path, page_index, out_path, dpi=dpi)
+
+
 def render_all_pages(pdf_path: str, out_dir: str, base: str = "page",
                      dpi: int = 300, log=None) -> list:
-    """把 PDF 全部页渲染为 PNG，返回每页 dict 列表。
+    """把 PDF 全部页导出为 PNG，返回每页 dict 列表。
 
-    约定文件名：{base}_pNNN_d{DPI}.png（NNN=页码 1 起，补零）。
+    约定文件名：{base}_pNNN.png（NNN=页码 1 起，补零）。
+    扫描件抽原图，矢量页按 dpi 渲染。
     """
     def out(m):
         if log:
             log(m)
-    n = page_count(pdf_path)
-    out(f"PDF 共 {n} 页，按 {dpi}dpi 渲染…")
-    results = []
-    for i in range(n):
-        name = f"{base}_p{i + 1:03d}_d{dpi}.png"
-        path = os.path.join(out_dir, name)
-        r = render_page(pdf_path, i, path, dpi=dpi)
-        if r["ok"]:
-            out(f"  第 {i + 1}/{n} 页: {r['w']}x{r['h']}px")
-        else:
-            out(f"  第 {i + 1}/{n} 页渲染失败: {r['error']}")
-        results.append(r)
-    return results
+    import pymupdf
+    doc = pymupdf.open(pdf_path)
+    try:
+        n = doc.page_count
+        out(f"PDF 共 {n} 页，扫描件抽原图 / 其余按 {dpi}dpi 渲染…")
+        results = []
+        for i in range(n):
+            name = f"{base}_p{i + 1:03d}.png"
+            path = os.path.join(out_dir, name)
+            r = None
+            try:
+                r = _try_extract_native(doc[i], path)
+            except Exception:
+                r = None
+            if not (r and r.get("ok")):
+                r = render_page(pdf_path, i, path, dpi=dpi)
+            if r["ok"]:
+                src = "原图" if r.get("source") == "native" else f"{r.get('dpi')}dpi"
+                out(f"  第 {i + 1}/{n} 页: {r['w']}x{r['h']}px（{src}）")
+            else:
+                out(f"  第 {i + 1}/{n} 页导出失败: {r['error']}")
+            results.append(r)
+        return results
+    finally:
+        doc.close()
 
 
 def render_page_auto_dpi(pdf_path: str, page_index: int, out_dir: str,
                          base: str, log=None) -> dict:
-    """渲染单页，遇清晰度不足可自动升 dpi 重试（预留策略，待实测校准）。"""
+    """兼容旧接口：优先抽原图，失败再 300dpi。扫描件不要升档。"""
     def out(m):
         if log:
             log(m)
-    import src.orientation.rectify as rt
-    last = None
-    for dpi in DPI_TIERS:
-        name = f"{base}_p{page_index + 1:03d}_d{dpi}.png"
-        path = os.path.join(out_dir, name)
-        r = render_page(pdf_path, page_index, path, dpi=dpi)
-        if not r["ok"]:
-            last = r
-            continue
-        # 校验这一页是否"可识别"：渲染后检测是否有图纸外框/编码框（用检测器）。
-        # 若检出框数量异常低，则升档重渲。此逻辑待真实 PDF 实测校准后启用。
-        # （当前先返回第一个成功渲染的结果，避免无谓重渲。）
-        return r
-    return last or {"path": "", "w": 0, "h": 0, "dpi": 0, "ok": False,
-                    "error": "所有 dpi 档位渲染失败"}
+    name = f"{base}_p{page_index + 1:03d}.png"
+    path = os.path.join(out_dir, name)
+    r = export_page(pdf_path, page_index, path, dpi=300)
+    if r.get("ok"):
+        out(f"第 {page_index + 1} 页导出: {r['w']}x{r['h']} "
+            f"source={r.get('source')}")
+    return r
 
 
 if __name__ == "__main__":
@@ -112,4 +194,4 @@ if __name__ == "__main__":
     res = render_all_pages(pdf, out_dir, dpi=dpi, log=print)
     print(f"共 {len(res)} 页，耗时 {time.perf_counter() - t0:.1f}s")
     for r in res:
-        print(f"  p{r.get('path', '')} {'OK' if r['ok'] else r['error']}")
+        print(f"  {r.get('path', '')} {'OK' if r['ok'] else r['error']}")
