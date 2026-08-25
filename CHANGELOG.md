@@ -7,6 +7,24 @@
 
 ---
 
+## [v1.4.5] - 2026-08-25
+
+### 🎛️ RapidOCR 计算设备可选：自动 / GPU / CPU（界面下拉框）
+
+- **背景**：RapidOCR 之前是"CUDA 优先、失败自动回落 CPU"，但别人电脑（无独显、
+  仅核显 i5）装好后仍需依赖自动检测。
+- **改动**：
+  1. 顶栏新增「设备」下拉框：**自动**（默认，CUDA 优先失败回落 CPU）/ **GPU**（优先
+     CUDA）/ **CPU**（纯 CPU，完全不碰 CUDA），仅 RapidOCR 生效（换 PaddleOCR/插件
+     OCR 时自动禁用、保存为 auto）。
+  2. 选择持久化到 `data/config.json` 的 `ocr_device`，**保存后立即生效**：后台重建
+     引擎单例（`src/rapid_ocr.set_device` + `reset_engine` + 重建线程），无需重启。
+  3. `src/rapid_ocr` 构建后按 rec 会话实际提供方记录 `_EXTRA["device"]`（gpu/cpu），
+     顶栏「引擎就绪」实时显示 **RapidOCR（onnxruntime·GPU/CPU）**；机器无 CUDA 库时
+     即使选 GPU 也会如实回落显示 CPU，不影响使用。
+- **验证**（本机 RTX4060）：cpu 档 `['CPUExecutionProvider']`；gpu/auto 档
+  `['CUDAExecutionProvider','CPUExecutionProvider']`；热调用 28ms/次；切换即生效。
+
 ## [v1.4.4] - 2026-08-24
 
 ### 🎯 显示一致性：PDF 批量回填 BOM 裁决后的编码

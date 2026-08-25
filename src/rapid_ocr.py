@@ -18,11 +18,35 @@ import cv2
 import numpy as np
 
 _ENGINE = None
-_EXTRA = {"backend": "rapid"}  # 记录实际引擎（诊断/前端展示用）
+_EXTRA = {"backend": "rapid"}  # 记录实际引擎/设备（诊断/前端展示用）
 _LOCK = threading.Lock()
 # 引擎状态：idle=未加载 loading=加载中 ready=就绪 error=加载失败(留原因)
 _STATE = {"status": "idle", "msg": ""}
 _READY_EVENT = threading.Event()
+# 计算设备选择（v1.4.5）："auto"=CUDA 优先失败回落 CPU（默认）；
+# "gpu"=优先 CUDA（机器无 CUDA 库仍回落 CPU 并如实记录）；
+# "cpu"=纯 CPU，完全不尝试 CUDA（适合无独显/核显电脑）。
+_DEVICE = "auto"
+
+
+def set_device(device: str) -> None:
+    """设置 RapidOCR 计算设备（"auto"/"gpu"/"cpu"），引擎下次构建/重置后生效。"""
+    global _DEVICE
+    _DEVICE = device if device in ("auto", "gpu", "cpu") else "auto"
+
+
+def _detect_device_runtime(eng) -> str:
+    """按 rec 会话实际执行提供方返回 "gpu"/"cpu"。"""
+    try:
+        sess = eng.text_recognizer.session
+        provs = sess.session.get_providers() if hasattr(sess, "session") else []
+        if "CUDAExecutionProvider" in provs:
+            return "gpu"
+        if provs:
+            return "cpu"
+    except Exception:
+        pass
+    return ""
 
 
 def engine_state() -> dict:
@@ -79,7 +103,9 @@ def _get_engine():
         _STATE["status"] = "loading"
         _STATE["msg"] = ""
         try:
-            _ensure_cuda_dll_path()
+            device = _DEVICE  # "auto"/"gpu"/"cpu"（set_device 设置，默认 auto）
+            if device != "cpu":
+                _ensure_cuda_dll_path()
             from rapidocr_onnxruntime import RapidOCR
             import rapidocr_onnxruntime.utils as _rutils
             # rapidocr 1.2.x 的 update_cls/rec_params 只剥 model_path 前缀，
@@ -98,13 +124,18 @@ def _get_engine():
             #（rapidocr 的 Det/Cls/Rec 模块段各自默认 false，只传全局 use_cuda 不生效，
             # 2026-08-24 实测 rec 会话仍是 CPUExecutionProvider）。
             # 若无 CUDA 库/会话建失败则自动回退 CPU。
-            _try_kwargs = (
-                dict(use_cuda=True, det_use_cuda=True, cls_use_cuda=True,
-                     rec_use_cuda=True,
-                     det_model_path=None, cls_model_path=None, rec_model_path=None,
-                     det_limit_side_len=320),
-                dict(det_model_path=None, det_limit_side_len=320),
-                {})
+            gpu_kw = dict(use_cuda=True, det_use_cuda=True, cls_use_cuda=True,
+                          rec_use_cuda=True,
+                          det_model_path=None, cls_model_path=None, rec_model_path=None,
+                          det_limit_side_len=320)
+            cpu_kw = dict(det_model_path=None, det_limit_side_len=320)
+            if device == "cpu":
+                # 明确选 CPU：不碰 CUDA（不装 DLL、不打补丁、不建 CUDA 会话）
+                _try_kwargs = (cpu_kw, {})
+            else:
+                # "auto"（默认）与 "gpu" 都走 CUDA 优先；"gpu" 在无 CUDA 库时
+                # 同样回落 CPU（会如实记录到 _EXTRA["device"]），不影响使用
+                _try_kwargs = (gpu_kw, cpu_kw, {})
             _ENGINE = None
             _last_err = None
             for kw in _try_kwargs:
@@ -120,6 +151,8 @@ def _get_engine():
                     _last_err = e
             if _ENGINE is None:
                 raise RuntimeError(f"RapidOCR 引擎构建失败: {_last_err}")
+            # 实际设备以 rec 会话提供方为准（CUDA 库缺失时 GPU 档会自动回落 CPU）
+            _EXTRA["device"] = _detect_device_runtime(_ENGINE) or "cpu"
             _STATE["status"] = "ready"
         except Exception as e:
             _STATE["status"] = "error"

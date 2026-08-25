@@ -22,6 +22,9 @@ DEFAULT_CONFIG = {
     "current_supplier_id": None,
     # 识别引擎: "rapid"=RapidOCR(onnxruntime, 默认)/"paddle"=PaddleOCR/"plugin"=CZUR 插件 OCR
     "ocr_engine": "rapid",
+    # RapidOCR 计算设备（仅 rapid 生效）: "auto"=CUDA 优先失败回落 CPU(默认)/
+    # "gpu"=优先 CUDA/"cpu"=纯 CPU（无独显/核显电脑选此项）
+    "ocr_device": "auto",
 }
 
 

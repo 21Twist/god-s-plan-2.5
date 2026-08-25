@@ -275,13 +275,15 @@ def _warmup_backend() -> None:
     engine = (config_store.load_config().get("ocr_engine") or "paddle")
     try:
         if engine == "rapid":
-            from src.rapid_ocr import _get_engine, engine_state, _EXTRA
+            from src.rapid_ocr import _get_engine, engine_state, _EXTRA, set_device
+            set_device(config_store.load_config().get("ocr_device") or "auto")
         else:
             from src.paddle_ocr import _get_engine, engine_state, _EXTRA
         _get_engine()
         st = engine_state()
         _warmup["paddle"] = st["status"]
         _warmup["backend"] = _EXTRA.get("backend", engine)  # "paddle"/"easyocr"/"rapid"
+        _warmup["device"] = _EXTRA.get("device", "")  # rapid: "gpu"/"cpu"（前端展示）
         if _warmup["backend"] == "easyocr":
             print("[warmup] PaddleOCR 加载失败，已自动回退 EasyOCR（本地）")
         else:
@@ -495,7 +497,26 @@ def index():
 @app.route("/api/config", methods=["GET", "POST"])
 def api_config():
     if request.method == "POST":
-        return jsonify(config_store.save_config(request.json or {}))
+        cfg = config_store.save_config(request.json or {})
+        # v1.4.5：rapid 引擎切换计算设备后立即生效（重建引擎单例，后台加载）
+        if cfg.get("ocr_engine") == "rapid":
+            try:
+                from src.rapid_ocr import set_device, reset_engine, _get_engine, _EXTRA
+                set_device(cfg.get("ocr_device") or "auto")
+                reset_engine()
+                _warmup["paddle"] = "reloading"
+                _warmup["state"] = "warming"
+
+                def _rebuild():
+                    _get_engine()
+                    _warmup["paddle"] = "ready"
+                    _warmup["device"] = _EXTRA.get("device", "")
+                    _warmup["state"] = "ready"
+
+                threading.Thread(target=_rebuild, daemon=True).start()
+            except Exception:
+                pass
+        return jsonify(cfg)
     cfg = config_store.load_config()
     cfg["path_warning"] = PATH_WARNING
     cfg["warmup"] = dict(_warmup)  # 引擎预热状态（前端展示）

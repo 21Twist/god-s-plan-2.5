@@ -149,6 +149,12 @@
     <option value="paddle">PaddleOCR（本地）</option>
     <option value="plugin">CZUR 插件 OCR</option>
   </select>
+  <label for="ocrDevice">设备:</label>
+  <select id="ocrDevice" style="min-width:96px" onchange="saveOcrEngine()">
+    <option value="auto">自动</option>
+    <option value="gpu">GPU</option>
+    <option value="cpu">CPU</option>
+  </select>
   <span id="topStatus" class="hint"></span>
 </div>
 
@@ -333,6 +339,8 @@ async function loadConfig() {
   $("bomFolder").value = cfg.bom_folder || "";
   $("yearFilter").value = cfg.year_filter || "全部";
   $("ocrEngine").value = cfg.ocr_engine || "paddle";
+  $("ocrDevice").value = cfg.ocr_device || "auto";
+  syncOcrDeviceDisabled();
   CURRENT_SUPPLIER_ID = cfg.current_supplier_id || null;
   const wm = cfg.warmup || {};
   const topEl = $("topStatus");
@@ -340,7 +348,8 @@ async function loadConfig() {
   if (topEl) {
     if (wm.state === "warming") topEl.textContent = "引擎预热中…";
     else if (wm.state === "ready") {
-      topEl.textContent = "引擎就绪" + (wm.backend ? "（" + (engineLabel[wm.backend] || wm.backend) + "）" : "");
+      const device = wm.device === "gpu" ? "·GPU" : wm.device === "cpu" ? "·CPU" : "";
+      topEl.textContent = "引擎就绪" + (wm.backend ? "（" + (engineLabel[wm.backend] || wm.backend) + device + "）" : "");
       if (wm.backend === "easyocr") topEl.style.color = "#d29922";
     }
     else topEl.textContent = "引擎预热失败：" + ((wm.yolo && wm.yolo !== "ok" && wm.yolo) || (wm.paddle && wm.paddle !== "ready" && wm.paddle) || "未知");
@@ -353,15 +362,25 @@ async function loadConfig() {
     document.body.prepend(w);
   }
 }
+function syncOcrDeviceDisabled() {
+  // 设备选择只对 RapidOCR 生效（PaddleOCR/插件 OCR 无 GPU 路径）
+  const isRapid = $("ocrEngine").value === "rapid";
+  $("ocrDevice").disabled = !isRapid;
+  if (!isRapid) $("ocrDevice").value = "auto";
+}
 async function saveOcrEngine() {
   const v = $("ocrEngine").value;
+  const dev = $("ocrDevice").value;
+  syncOcrDeviceDisabled();
   cfg = await api("/api/config", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...cfg, ocr_engine: v }),
+    body: JSON.stringify({ ...cfg, ocr_engine: v, ocr_device: dev }),
   });
-  setStatus("topStatus", "识别引擎已保存：" + (v === "rapid" ? "RapidOCR（onnxruntime）" : v === "paddle" ? "PaddleOCR（本地）" : "CZUR 插件 OCR"), "ok");
-  setTimeout(() => setStatus("topStatus", ""), 2500);
+  const devLabel = dev === "gpu" ? "GPU" : dev === "cpu" ? "CPU" : "自动";
+  setStatus("topStatus", "识别引擎已保存：" + (v === "rapid" ? "RapidOCR（onnxruntime·" + devLabel + "）" : v === "paddle" ? "PaddleOCR（本地）" : "CZUR 插件 OCR"), "ok");
+  if (v === "rapid") setTimeout(() => loadConfig(), 1800);  // 引擎后台重建后刷新设备显示
+  else setTimeout(() => setStatus("topStatus", ""), 2500);
 }
 async function saveLibFolder() {
   cfg = await api("/api/config", {
