@@ -207,6 +207,15 @@ def _run_pdf_recognize(pdf_path: str, supplier_id, library_folder) -> None:
             bom_hit = False
             if res.get("scanned"):
                 cands = res.get("candidates") or []
+                # 显示一致性（v1.4.4）：识别文本或其歧义候选命中 BOM 时，回填
+                # BOM 裁决后的编码（与拍照/上传流程 _resolve_ocr_code 一致），
+                # 避免 PDF 列表大字/归集汇总显示未纠正的直读文本（如 MH21C→MH2IC）。
+                orig = res["code"]
+                hit = next((c for c in cands if c != orig
+                            and normalize_code(c) in known), None)
+                if hit:
+                    log(f"编码已按 BOM 自动纠正: {orig} → {hit}")
+                    res["code"] = hit
                 bom_hit = any(normalize_code(c) in known
                               for c in [res["code"]] + cands)
                 if bom_hit and supplier_id and res["code"]:
