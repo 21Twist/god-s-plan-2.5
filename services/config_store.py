@@ -25,6 +25,9 @@ DEFAULT_CONFIG = {
     # RapidOCR 计算设备（仅 rapid 生效）: "auto"=CUDA 优先失败回落 CPU(默认)/
     # "gpu"=优先 CUDA/"cpu"=纯 CPU（无独显/核显电脑选此项）
     "ocr_device": "auto",
+    # 去尾匹配模式（v1.4.6）: True 时识别结果照常显示完整编码，但检索 BOM/资料库
+    # 忽略末位"修订字母"（图纸人工易错），命中后以 BOM 里的编码为准写 Excel/反馈
+    "collect_tail_strip": False,
 }
 
 

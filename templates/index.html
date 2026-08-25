@@ -155,6 +155,8 @@
     <option value="gpu">GPU</option>
     <option value="cpu">CPU</option>
   </select>
+  <label class="opt" title="识别结果照常显示完整编码；检索 BOM/资料库、写入 Excel 时忽略末位字母（图纸人工易错），以 BOM 里的编码为准">
+    <input type="checkbox" id="chkTailStrip" onchange="saveTailStrip()"> 去尾匹配</label>
   <span id="topStatus" class="hint"></span>
 </div>
 
@@ -340,6 +342,7 @@ async function loadConfig() {
   $("yearFilter").value = cfg.year_filter || "全部";
   $("ocrEngine").value = cfg.ocr_engine || "paddle";
   $("ocrDevice").value = cfg.ocr_device || "auto";
+  $("chkTailStrip").checked = !!cfg.collect_tail_strip;
   syncOcrDeviceDisabled();
   CURRENT_SUPPLIER_ID = cfg.current_supplier_id || null;
   const wm = cfg.warmup || {};
@@ -381,6 +384,15 @@ async function saveOcrEngine() {
   setStatus("topStatus", "识别引擎已保存：" + (v === "rapid" ? "RapidOCR（onnxruntime·" + devLabel + "）" : v === "paddle" ? "PaddleOCR（本地）" : "CZUR 插件 OCR"), "ok");
   if (v === "rapid") setTimeout(() => loadConfig(), 1800);  // 引擎后台重建后刷新设备显示
   else setTimeout(() => setStatus("topStatus", ""), 2500);
+}
+async function saveTailStrip() {
+  cfg = await api("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...cfg, collect_tail_strip: $("chkTailStrip").checked }),
+  });
+  setStatus("topStatus", "去尾匹配模式已" + (cfg.collect_tail_strip ? "开启（末位字母不比对，以 BOM 编码为准）" : "关闭"), "ok");
+  setTimeout(() => setStatus("topStatus", ""), 3000);
 }
 async function saveLibFolder() {
   cfg = await api("/api/config", {

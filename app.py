@@ -198,6 +198,14 @@ def _run_pdf_recognize(pdf_path: str, supplier_id, library_folder) -> None:
 
         # 1) 逐页识别（on_page 实时刷新进度 + 判断 BOM 命中/启动归集）
         known = {normalize_code(r.code) for r in _bom.rows}
+        from services.collect_service import tail_code as _tail_code
+        strip_tail = collect_service.tail_strip_enabled()
+
+        def _in_known(c: str) -> bool:
+            if normalize_code(c) in known:
+                return True
+            return bool(strip_tail and normalize_code(_tail_code(c)) in known)
+
         matched_codes = set()
         page_results = []
 
@@ -210,14 +218,14 @@ def _run_pdf_recognize(pdf_path: str, supplier_id, library_folder) -> None:
                 # 显示一致性（v1.4.4）：识别文本或其歧义候选命中 BOM 时，回填
                 # BOM 裁决后的编码（与拍照/上传流程 _resolve_ocr_code 一致），
                 # 避免 PDF 列表大字/归集汇总显示未纠正的直读文本（如 MH21C→MH2IC）。
+                # 去尾模式下若仅末位字母不一致（图纸人工易错），不回填显示——
+                # 识别结果照常展示完整编码，归集时以 BOM 编码为准（collect_service）。
                 orig = res["code"]
-                hit = next((c for c in cands if c != orig
-                            and normalize_code(c) in known), None)
+                hit = next((c for c in cands if c != orig and _in_known(c)), None)
                 if hit:
                     log(f"编码已按 BOM 自动纠正: {orig} → {hit}")
                     res["code"] = hit
-                bom_hit = any(normalize_code(c) in known
-                              for c in [res["code"]] + cands)
+                bom_hit = any(_in_known(c) for c in [res["code"]] + cands)
                 if bom_hit and supplier_id and res["code"]:
                     supplier = supplier_store.get_supplier(supplier_id)
                     if supplier and supplier.get("path"):
@@ -379,11 +387,18 @@ def _resolve_code_candidates(res: dict) -> tuple:
 
 
 def _bom_matched_candidates(code: str, candidates) -> bool:
-    """编码（或任一候选）是否命中已加载的 BOM——命中才自动归集（用户约定）。"""
+    """编码（或任一候选）是否命中已加载的 BOM——命中才自动归集（用户约定）。
+    去尾匹配模式开启时，末位"修订字母"忽略（图纸人工易错），命中即自动归集。"""
     from services.bom_service import normalize_code
+    from services.collect_service import tail_code, tail_strip_enabled
     known = {normalize_code(r.code) for r in _bom.rows}
+    strip = tail_strip_enabled()
     for c in [code] + list(candidates or []):
-        if c and normalize_code(c) in known:
+        if not c:
+            continue
+        if normalize_code(c) in known:
+            return True
+        if strip and normalize_code(tail_code(c)) in known:
             return True
     return False
 
@@ -700,7 +715,18 @@ def api_library_search():
         return jsonify({"ok": False, "msg": "请先设置资料库文件夹并输入编码",
                         "hits": []})
     hits = file_library.search_files(library, code)
-    return jsonify({"ok": True, "code": code,
+    matched_code = code
+    # 去尾匹配模式：全码无命中时，按忽略末位字母再查（图纸末位人工易错）
+    if not hits:
+        from services.collect_service import tail_code, tail_strip_enabled
+        if tail_strip_enabled():
+            t = tail_code(code)
+            if t and t != code:
+                hits_t = file_library.search_files(library, t)
+                if hits_t:
+                    hits = hits_t
+                    matched_code = t
+    return jsonify({"ok": True, "code": matched_code,
                     "hits": [{"name": h.name, "size": h.size} for h in hits]})
 
 
