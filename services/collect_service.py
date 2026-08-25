@@ -181,13 +181,12 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
     elif supplier:
         _log_out(log, "供应商未设置路径，跳过复制与 Excel 写入")
 
-    # 8) 供应商 Excel（整批一次打开/保存；BOM 未匹配的编码也写入"仅编码"行）
+    # 8) 供应商 Excel（整批一次打开/保存；v1.4.7：只写 BOM 能匹配到的行，
+    #    未匹配编码不再写入"仅编码"行——Excel 里只保留有 BOM 依据的物料）
     excel_path = None
     excel_added = excel_skipped = excel_code_only = 0
     if target and bom.template:
-        # 有 BOM 行的 → BomRow；BOM 未匹配的 → 仅编码字符串
-        append_items: List = list(ordered_rows)
-        append_items += [c for c in ordered if c not in rows_by_code]
+        append_items: List = list(ordered_rows)  # 仅 BOM 匹配到的整行
         if append_items:
             excel_path = os.path.join(target, f"{supplier['name']}.xlsx")
             try:
@@ -196,9 +195,7 @@ def _collect_codes(bom: BomService, codes: List[str], supplier: Optional[dict],
                     excel_added, excel_skipped, excel_code_only = mgr.append_rows(
                         excel_path, append_items, log=log)
                 _log_out(log, f"供应商 Excel 已更新: {excel_path}"
-                              f"（新增 {excel_added} 行"
-                              f"{f'，其中仅编码 {excel_code_only} 行（BOM 未匹配）' if excel_code_only else ''}"
-                              f"，跳过重复 {excel_skipped} 行）")
+                              f"（新增 {excel_added} 行，跳过重复 {excel_skipped} 行）")
             except Exception as e:
                 _log_out(log, f"写入供应商 Excel 失败: {e}")
     elif target and not bom.template:
