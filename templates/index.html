@@ -61,6 +61,7 @@
   .pdfbar > div { height: 100%; background: #1f6feb; width: 0%; transition: width .3s; }
   .pdfrow { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid #21262d; font-size: 13px; }
   .pdfrow:last-child { border-bottom: none; }
+  .pdfreview { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 2px; padding-left: 30px; }
   .pdfrow .picon { font-size: 18px; width: 24px; text-align: center; }
   .pdfrow .pno { color: #8b949e; width: 54px; }
   .pdfrow .pcode { font-family: Consolas, monospace; font-size: 14px; color: #58a6ff; flex: 1; }
@@ -692,7 +693,8 @@ function renderPdfSummary(d) {
   if (d.status === "error") { el.innerHTML = "❌ 识别失败：" + (r.error || d.lines.slice(-1)[0] || "未知"); el.style.color = "#f85149"; return; }
   el.style.color = "#8b949e";
   el.innerHTML = "✅ 完成：共 " + (r.total || 0) + " 页，识别出 " + (r.scanned || 0) + " 页，命中 BOM 并归集 " + (r.matched || 0) + " 页，总耗时 " + (r.took != null ? r.took + "s" : "—") +
-    ((r.collect_codes && r.collect_codes.length) ? ("；归集编码：" + r.collect_codes.join(", ")) : "");
+    ((r.collect_codes && r.collect_codes.length) ? ("；归集编码：" + r.collect_codes.join(", ")) : "") +
+    ((d.pages || []).filter(p => p.scanned && !p.bom_matched).length ? "；⚠️ " + (d.pages || []).filter(p => p.scanned && !p.bom_matched).length + " 页待人工复核（见下方「改后归集」输入框）" : "");
 }
 function renderPdfList(pages, status) {
   const list = $("pdfResultList");
@@ -705,16 +707,47 @@ function renderPdfList(pages, status) {
     const preview = p.annotated ?
       `<a class="pview" onclick="openLightbox('/scans/pdf_result/${p.annotated}', '第 ${p.page} 页 检测标注图')">查看</a>` :
       (p.image_url ? `<a class="pview" onclick="openLightbox('/scans/pdf_pages/${p.image_url}', '第 ${p.page} 页')">原图</a>` : "");
+    // v1.4.8：识别到但 BOM 未匹配的页 → 人工改码后补归集（识别错/匹配不上的兜底）
+    let review = "";
+    if (p.scanned && !p.bom_matched) {
+      review = `
+        <div class="pdfreview">
+          <input type="text" id="fixcode_${p.page}" class="wide" value="${escapeHtml(p.code)}" style="min-width:180px"
+                 onkeydown="if(event.key===\'Enter\')recollectPage(${p.page})">
+          <button class="ghost" onclick="recollectPage(${p.page})">改后归集</button>
+          <span id="fixnote_${p.page}" class="hint"></span>
+        </div>`;
+    }
     return `<div class="pdfrow">
       <span class="picon ${cls}">${icon}</span>
       <span class="pno">第 ${p.page} 页</span>
       <span class="pcode">${code}</span>
       <span class="pconf">${p.conf != null ? "conf " + p.conf : ""}</span>
-      <span class="pmeta">${p.bom_matched ? "已匹配" : ""}</span>
+      <span class="pmeta">${p.bom_matched ? "已匹配" : (p.scanned ? "待复核" : "")}</span>
       <span>${preview}</span>
+      ${review}
     </div>`;
   }).join("");
   list.innerHTML = rows || '<div class="hint">尚无页面结果</div>';
+}
+async function recollectPage(pageNo) {
+  const code = ($("fixcode_" + pageNo).value || "").trim();
+  const note = $("fixnote_" + pageNo); if (!note) return;
+  const supplierId = selectedSupplierId();
+  if (!supplierId) { note.textContent = "请先选择供应商"; note.style.color = "#d29922"; return; }
+  if (!code) { note.textContent = "请输入编码"; note.style.color = "#f85149"; return; }
+  note.textContent = "归集中…"; note.style.color = "#8b949e";
+  try {
+    const d = await api("/api/recollect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, supplier_id: supplierId, library_folder: $("libFolder").value.trim() }),
+    });
+    if (d.ok) {
+      if (d.bom_matched) note.textContent = "已按 BOM 归集：" + d.code + (d.excel_added ? "（Excel +" + d.excel_added + " 行）" : "") + (d.copied.length ? "（复制 " + d.copied.length + " 个文件）" : "");
+      else note.textContent = "BOM 仍无匹配（确认编码是否改对）"; note.style.color = d.bom_matched ? "#3fb950" : "#d29922";
+    } else note.textContent = "归集失败：" + (d.msg || "未知错误");
+  } catch (e) { note.textContent = "归集失败：" + e; }
 }
 function openLightbox(src, caption) {
   $("lbImg").src = src;

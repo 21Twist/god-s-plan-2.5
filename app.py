@@ -706,6 +706,27 @@ def api_collect():
     return jsonify(result)
 
 
+@app.route("/api/recollect", methods=["POST"])
+def api_recollect():
+    """PDF 未匹配页人工改码后补归集（v1.4.8 复核清单）。
+    识别错了/匹配不上的页，人工把编码改对后一键查 BOM 并归集（写 Excel/复制文件）。"""
+    body = request.json or {}
+    code = (body.get("code") or "").strip()
+    supplier_id = body.get("supplier_id")
+    library = (body.get("library_folder") or
+               config_store.load_config().get("library_folder") or "").strip()
+    if not code:
+        return jsonify({"ok": False, "msg": "请输入改正后的物料编码"}), 400
+    if not supplier_id:
+        return jsonify({"ok": False, "msg": "请先选择供应商"}), 400
+    supplier = supplier_store.get_supplier(supplier_id)
+    if not supplier:
+        return jsonify({"ok": False, "msg": "供应商不存在"}), 404
+    result = collect_service.collect_code(_bom, code, supplier, library)
+    result["ok"] = True
+    return jsonify(result)
+
+
 @app.route("/api/library/search")
 def api_library_search():
     code = (request.args.get("code") or "").strip()

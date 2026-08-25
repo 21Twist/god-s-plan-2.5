@@ -42,6 +42,7 @@
 - 一键拍照：前端 `/api/job/start` `type=capture` → `app._run_capture` → `services/scanner_service.capture_scan`（委托 `src.czur_capture.capture_and_detect`）→ `_finish_recognition`（阶段1：BOM 纠错→立即 done 返回编码；阶段2：BOM 命中则 `_start_background_collect` 后台归集，前端轮询 `/api/job/collect`）。
 - 上传识别：`/api/recognize-upload` → `/api/job/start` `type=upload` → `_run_upload` → `scanner_service.recognize_image_file`。
 - 批量归集：`collect_service.collect_many` → `_collect_codes`（一次遍历、一次写 Excel、资料库一次遍历建 map）。
+- **PDF 未匹配页人工复核（v1.4.8，修复引号后重新发布）**：识别到但 BOM 未匹配的页，前端列表行下方出现改码输入框+「改后归集」按钮 → `POST /api/recollect`（复用 `collect_code`，去尾开关生效）。识别错/匹配不上的兜底入口：`scanned=true && bom_matched=false` 即待复核页。**前端 JS 字符串里嵌中文引号务必用「」或单引号，禁止英文双引号嵌套**（v1.4.8 首版因此整页 JS 崩溃、全站按钮无反应）。
 - 供应商 JSON：`data/suppliers.json`；配置：`data/config.json`；BOM 模板在内存 `_bom`。
 
 ## 测试注意
