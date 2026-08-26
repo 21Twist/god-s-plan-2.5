@@ -1,6 +1,6 @@
 # FileTool 网页版 —— BOM 文件拣选 + 一键拍照识别物料编码
 
-> 📋 各版本更新说明见 **[CHANGELOG.md](CHANGELOG.md)**（最近更新：v1.4.8）
+> 📋 各版本更新说明见 **[CHANGELOG.md](CHANGELOG.md)**（最近更新：v1.4.9）
 
 把原 **FileTool（WPF 桌面版）** 的 BOM 拣选功能与 **code-box_detector** 的
 「一键拍照 → 识别物料编码」功能融合为一个本地网页应用（两个 Tab），

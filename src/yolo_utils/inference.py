@@ -4,10 +4,14 @@ from __future__ import annotations
 from typing import List, Optional
 
 import numpy as np
+import torch
 from ultralytics import YOLO
 
 # 类别 id → 名称（与 data.yaml 一致）
 CLASS_NAMES = {0: "material_code"}
+
+# 默认设备：有 NVIDIA 独显用 CUDA("0")；纯 CPU 机器自动用 cpu（硬编码 "0" 会让无独显机 CUDA 报错）
+_DEFAULT_DEVICE = "0" if torch.cuda.is_available() else "cpu"
 
 
 class MaterialCodeDetector:
@@ -15,7 +19,7 @@ class MaterialCodeDetector:
 
     def __init__(self, weights: str = "runs/matcode/weights/best.pt",
                  conf: float = 0.25, iou: float = 0.5, imgsz: int = 640,
-                 device: str = "0"):
+                 device: str = _DEFAULT_DEVICE):
         self.conf = conf
         self.iou = iou
         self.imgsz = imgsz

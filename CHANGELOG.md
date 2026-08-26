@@ -7,6 +7,25 @@
 
 ---
 
+## [v1.4.9] - 2026-08-25
+
+### 🔧 YOLO 检测设备自动选择（支持无独显的 CPU 电脑）
+
+- **背景**：打包部署给新电脑（含核显/无独显机型）时发现 `src/yolo_utils/inference.py`
+  检测器默认 `device="0"`（硬编码 CUDA 显卡）——无 NVIDIA 显卡的机器首次检测会报
+  CUDA 错误、识别失败；本机因一直有 RTX 显卡从未暴露此问题。
+- **修改**：默认设备改为「有 NVIDIA 独显用 CUDA("0")，否则自动用 CPU」
+  （`_DEFAULT_DEVICE = "0" if torch.cuda.is_available() else "cpu"`），
+  拍照 / 上传 / PDF 检测统一受益；有独显机器行为与之前完全一致。
+- **验证**：CPU 与 GPU 对齐测试（同一转正图）：两者均检出 2 框，
+  conf 0.784/0.588 完全一致；离线安装包在全新 venv 里 CPU 检测同样通过。
+
+### 📦 打包部署支持（新电脑离线一键装）
+
+- `requirements.txt` 补 `rapidocr-onnxruntime==1.2.3`（此前缺失会导致离线安装缺默认引擎）；
+- 新增《部署说明-新电脑.md》与《安装依赖.bat》（GPU/CPU 二选一安装）;
+- 新电脑安装流程：`安装依赖.bat` → `启动FileToolWeb.bat`（见 README「运行」）。
+
 ## [v1.4.8] - 2026-08-25（修复后重新发布）
 
 > 首版 v1.4.8（提交 d639227）曾因 `renderPdfSummary` 里中文提示用了英文双引号
