@@ -1,6 +1,6 @@
 # FileTool 网页版 —— BOM 文件拣选 + 一键拍照识别物料编码
 
-> 📋 各版本更新说明见 **[CHANGELOG.md](CHANGELOG.md)**（最近更新：v1.4.1，PDF 识别提速）
+> 📋 各版本更新说明见 **[CHANGELOG.md](CHANGELOG.md)**（最近更新：v1.4.8）
 
 把原 **FileTool（WPF 桌面版）** 的 BOM 拣选功能与 **code-box_detector** 的
 「一键拍照 → 识别物料编码」功能融合为一个本地网页应用（两个 Tab），
@@ -16,7 +16,7 @@
   - 从**资料库文件夹**递归搜索文件名含该编码的资料（dwg/pdf/stp/step/dxf/xlsx/xls）→ 复制到供应商文件夹
 
 ### 📷 Tab 2：扫码识别
-- **一键拍照识别并归集**：CZUR 高拍仪拍照 → 自动转正 → YOLO 检测编码框 → **PaddleOCR 本地识别编码**（默认）
+- **一键拍照识别并归集**：CZUR 高拍仪拍照 → 自动转正 → YOLO 检测编码框 → **RapidOCR 本地识别编码**（默认，onnxruntime；可选 GPU/CPU）
   → 自动查 BOM、写供应商 Excel、从资料库复制文件
 - **识别先行（快）**：识别完成编码**立即显示**（约 8 秒，含拍照 3s，CPU 版 Paddle 本地识别），
   归集在后台自动续跑（页面显示"归集中…"），
@@ -24,13 +24,16 @@
 - **按 BOM 匹配归集**：识别出的编码（或候选纠正后）命中 BOM 才自动归集；**未命中 BOM 只提示、不自动归集**，可手动修正编码后点「按此编码搜索并归集」
 - **启动预热**：程序启动后自动后台加载识别引擎，第一次拍照不卡引擎加载
 - **耗时透明**：页面显示每个阶段耗时（连接/拍照/检测/识别）与总用时，等待可预期
-- **识别引擎可在页面顶部切换**：**PaddleOCR（本地，无需插件）** / **CZUR 插件 OCR**（拍照仍走插件，识别不依赖插件）
+- **识别引擎可在页面顶部切换**：**RapidOCR（onnxruntime，默认）** / **PaddleOCR（本地）** / **CZUR 插件 OCR**
+  （拍照仍走插件，识别不依赖插件；有 NVIDIA 独显可切 GPU 设备，无独显选 CPU）
 - 识别结果可**手动修正**后重新归集（识别不准时兜底）
 - 支持**上传图片**识别（没有扫描仪时也能用，PaddleOCR 模式下无需 CZUR 插件）
 - 显示原图 / 标注图、匹配文件清单、复制结果
 
-> 依赖说明：默认 PaddleOCR 需要 `paddleocr`（已含在 requirements.txt；本机已装 3.7.0，
-> 首次运行自动使用本地缓存的 PP-OCRv6 模型）。若未安装，网页顶部切换回「CZUR 插件 OCR」即可。
+> 依赖说明：默认 **RapidOCR** 需要 `rapidocr-onnxruntime`（已含在 requirements.txt；模型随 pip 包自带，
+> 无需额外下载）。可选引擎：PaddleOCR（另装 `paddleocr paddlepaddle`，约 1.5GB）与 CZUR 插件 OCR。
+> **把项目打包发给同事/新电脑部署：见 [部署说明-新电脑.md](部署说明-新电脑.md)**（含 GPU/CPU 安装
+> 脚本、离线安装、常见问题与自检清单）。
 
 ### ⚙️ 性能优化（重要，本地机器专属配置）
 
@@ -58,6 +61,8 @@
    （需要老式 .xls 支持：`pip install xlrd`；依赖清单已包含）
 2. 双击 **`启动FileToolWeb.bat`**，浏览器自动打开 `http://127.0.0.1:5001`
    （端口被占用会自动换 5002/5003...）
+3. **新电脑部署**：双击 `安装依赖.bat`（选 GPU/CPU）→ 按 [部署说明-新电脑.md](部署说明-新电脑.md)
+   的「自检」跑通三步即可
 
 ## 使用流程
 
@@ -74,6 +79,8 @@
 FileToolWeb/
 ├── app.py                 # Flask 后端（页面 + 任务线程 + API）
 ├── 启动FileToolWeb.bat     # 双击启动
+├── 安装依赖.bat            # 新电脑一键安装依赖（选 GPU/CPU）
+├── 部署说明-新电脑.md       # 打包/新电脑部署说明（发同事前必读）
 ├── requirements.txt
 ├── czur_license.txt       # CZUR 插件授权（从 code-box_detector 复制）
 ├── weights/               # YOLO 模型 matcode_real3_best.pt + 本地 OCR 模型缓存 paddlex_cache/（不入库）

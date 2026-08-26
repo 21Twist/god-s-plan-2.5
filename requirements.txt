@@ -4,5 +4,16 @@ xlrd>=2.0
 websocket-client>=1.6
 numpy>=1.26
 opencv-python>=4.9
-ultralytics>=8.4
 pymupdf>=1.24
+ultralytics>=8.4
+# 默认识别引擎 RapidOCR（onnxruntime）；模型随包自带，无需额外下载
+rapidocr-onnxruntime==1.2.3
+
+# ---- 安装脚本可选追加（不要直接加进本文件，见 部署说明-新电脑.md）----
+# 有 NVIDIA 独显（GPU 加速）：
+#   python -m pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
+#   python -m pip install onnxruntime-gpu==1.24.1
+# 无独显（CPU 即可，torch 会由 ultralytics 自动装 CPU 版）：
+#   python -m pip install torch torchvision
+# 可选：PaddleOCR 引擎（页面可切换，约 1.5GB，非必需）
+#   python -m pip install paddleocr paddlepaddle
